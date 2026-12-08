@@ -1,14 +1,19 @@
 # Bielsko Weather
 
-Darmowy, polskojęzyczny panel pogodowy dla Bielska-Białej. Łączy rzeczywiste pomiary ze stacji synoptycznej IMGW-PIB nr 12600 z modelową prognozą Open-Meteo. Pomiary, historia i prognoza są zawsze rozdzielone i opisane źródłem oraz czasem.
+Darmowy, polskojęzyczny, lokalny panel pogodowy i środowiskowy dla Bielska-Białej. Łączy rzeczywiste pomiary IMGW-PIB, pomiary jakości powietrza GIOŚ, historię w SQLite oraz modelową prognozę Open-Meteo. Obserwacje i prognozy są zawsze rozdzielone i opisane źródłem, jednostką i czasem.
 
 ## Co działa
 
-- Aktualne pomiary IMGW: temperatura, wilgotność względna, prędkość i kierunek wiatru, ciśnienie oraz suma opadu. Brakujące lub błędne pomiary opcjonalne nie unieważniają temperatury.
-- Historia ostatnich 24 godzin w SQLite z wykresem temperatury, wilgotności i ciśnienia. Minimum i maksimum są oznaczone jako zaobserwowane, a przerwy w danych pozostają widoczne.
-- Prognoza godzinowa na najbliższe 24 godziny oraz pięć lokalnych dni kalendarzowych (z dzisiejszym): temperatura, prawdopodobieństwo opadu, ikony, wschód i zachód słońca.
-- Automatyczne zbieranie obserwacji co około 10 minut, niezależnie od ruchu na stronie. Ostatni pomiar jest odtwarzany po restarcie.
-- Współdzielone cache IMGW i Open-Meteo, ochrona przed równoległymi odświeżeniami i zachowanie ostatnich poprawnych danych po awarii.
+- Aktualne pomiary IMGW ze stacji synoptycznej 12600: temperatura, wilgotność, wiatr, ciśnienie i suma opadu.
+- Oficjalne pomiary jakości powietrza GIOŚ z dwóch stacji w Bielsku-Białej: Kossak-Szczuckiej i Partyzantów.
+- Oficjalny polski indeks jakości powietrza GIOŚ, kategoria, czas obliczenia, czynnik krytyczny i indeksy cząstkowe, jeśli GIOŚ je udostępnia.
+- Czytelne karty stacji z pokryciem pomiarów, jednostkami, czasem uśredniania, aktualnością i stanami braku danych.
+- Wybór wykresu jakości powietrza: PM2,5, PM10, NO2, O3, SO2 lub CO. Obie stacje są pokazywane na wspólnej skali tylko wtedy, gdy mierzą dany parametr.
+- Historia pogody z ostatnich 24 godzin: temperatura, wilgotność, ciśnienie, zaobserwowane minimum i maksimum.
+- Prognoza godzinowa na najbliższe 24 godziny oraz pięć lokalnych dni kalendarzowych, z ikonami nocnymi opartymi na wschodzie i zachodzie słońca.
+- Automatyczne zbieranie danych niezależnie od ruchu na stronie: IMGW co około 10 minut, Open-Meteo i GIOŚ co około 30 minut.
+- Odporność na częściowe awarie: brak jednego dostawcy, stacji, czujnika lub indeksu nie usuwa pozostałych danych.
+- Lekkie endpointy `/healthz` i `/readyz` dla przyszłego monitoringu.
 - Responsywny, dostępny interfejs w trybie jasnym i ciemnym. Bez kont, reklam, analityki, śledzenia i JavaScriptu.
 
 ## Wymagania i uruchomienie
@@ -30,65 +35,67 @@ BIELSKO_WEATHER_DB_PATH=/var/lib/bielsko-weather/weather.sqlite3 \
   uv run uvicorn app.main:app
 ```
 
-Aplikacja jest przewidziana dla **jednego procesu i jednej pętli zdarzeń**. Każdy dodatkowy worker miałby własny cache i własny kolektor, dlatego nie należy uruchamiać wielu workerów.
+Katalog nadrzędny bazy musi być zapisywalny przez proces aplikacji. Aplikacja jest przewidziana dla **jednego procesu i jednej pętli zdarzeń**. Każdy dodatkowy worker miałby własny cache i własny kolektor, dlatego nie należy uruchamiać wielu workerów.
 
 ## API
 
-- `GET /` — panel HTML. Wykres historii można przełączyć przez `?metric=temperature`, `?metric=humidity` lub `?metric=pressure`; inna wartość jest odrzucana kodem 400.
+- `GET /` — panel HTML. `?metric=temperature|humidity|pressure` wybiera wykres pogody, a `?aq=pm25|pm10|no2|o3|so2|co` wykres jakości powietrza. Nieprawidłowa wartość jest odrzucana kodem 400. Wybory są niezależne i zachowywane w linkach przełączników.
 - `GET /api/weather/current` — najnowszy zaakceptowany pomiar IMGW.
-- `GET /api/weather/history` — pomiary z poprzednich 24 godzin zegarowych.
+- `GET /api/weather/history` — pomiary IMGW z poprzednich 24 godzin.
 - `GET /api/weather/forecast` — znormalizowana prognoza Open-Meteo.
+- `GET /api/air-quality/current` — obie stacje GIOŚ, metadane, oficjalny indeks, pomiary, jednostki, znaczniki czasu, aktualność i pokrycie.
+- `GET /api/air-quality/history?pollutant=pm10` — ograniczone 24-godzinne serie dla obsługiwanego zanieczyszczenia. Domyślnie `pm10`; inne wartości są odrzucane kodem 400.
+- `GET /healthz` — lekka liveness. Nie wykonuje żadnych zewnętrznych ani kosztownych operacji.
+- `GET /readyz` — readiness. `200` oznacza aplikację gotową do obsługi ruchu; `503` oznacza brak inicjalizacji lub zatrzymany kolektor. Awaria dostawcy lub degradacja bazy daje `200` ze statusem `degraded`, aby nie wywoływać pętli restartów.
 
-Odpowiedzi dynamiczne mają `Cache-Control: no-store`. Pola obecne wcześniej w `/api/weather/current` pozostają bez zmian; doszły `relative_humidity_pct`, `wind_speed_kmh`, `wind_direction_deg`, `wind_direction_compass`, `wind_direction_label`, `pressure_hpa`, `precipitation_mm` i `units`. Brak wartości to `null`, nie zero.
+Odpowiedzi dynamiczne mają `Cache-Control: no-store`. Brak wartości to `null`, nie zero. API zachowuje dotychczasowe pola pogodowe; doszły m.in. `coverage`, `storage`, `units`, `interval`, `status` i informacje o źródle.
 
-`status` w `/api/weather/current` ma znaczenie `fresh` (pomiar nie starszy niż 90 minut), `stale` (po nieudanym odświeżeniu, po odpowiedzi starszej niż zaakceptowana albo po przekroczeniu 90 minut) i `unavailable` (brak poprawnego pomiaru). `fetched_at` to czas ostatniego **zaakceptowanego** pobrania, a nie ostatniej próby.
+### Znaczenie statusów
 
-`/api/weather/history` zwraca granice okna w UTC, uporządkowane pomiary, źródło, jednostki oraz `coverage` (status `empty`/`partial`/`complete`, liczbę pomiarów, pierwszy i ostatni pomiar, luki i informację o brakującym początku lub końcu okna). Oczekiwana kadencja to 60 minut, a przerwa większa niż 90 minut jest traktowana jako luka. Historia jest ograniczona do 24 godzin; nie ma API dowolnych zakresów.
+- Pogoda: `fresh` (pomiar nie starszy niż 90 minut), `stale` (po nieudanym odświeżeniu lub po przekroczeniu progu) i `unavailable` (brak poprawnego pomiaru).
+- Jakość powietrza: `fresh`/`stale`/`unavailable` dla każdego kanału oraz `no_index` dla oficjalnego „Brak indeksu”. Indeks może być niedostępny mimo poprawnych stężeń; nie jest wtedy odtwarzany z pomiarów.
+- Prognoza: `fresh`/`stale`/`unavailable`. Wyczerpana prognoza nie jest prezentowana jako przyszła; `coverage.partial` oznacza, że dostępna jest tylko część godzinowa lub dzienna. Czas pobrania pozostaje widoczny.
+- Historia: `coverage.status` to `empty`/`partial`/`complete`, a `storage.status` odróżnia poprawny pusty odczyt od awarii bazy.
 
-`/api/weather/forecast` zwraca stałą lokalizację, źródło i licencję, status `fresh`/`stale`/`unavailable`, czas pobrania, próg `stale_after`, godzinowe `valid_at` w UTC, dzienne daty lokalne oraz ustandaryzowane warunki. Open-Meteo nie podaje czasu inicjalizacji modelu, więc API nie tworzy takiego pola.
+## Źródła i znaczniki czasu
+
+Szczegóły kontraktów, mapowań czujników i weryfikacji live opisuje [docs/data-sources.md](docs/data-sources.md).
+
+- IMGW: stacja 12600 Bielsko-Biała. Czas pomiaru jest interpretowany jako UTC; interfejs pokazuje czas lokalny `Europe/Warsaw`.
+- Open-Meteo: stała lokalizacja Bielsko-Biała, centrum (`49.8224, 19.0435`). Godziny są jednoznacznymi znacznikami UTC, dni są lokalnymi datami kalendarzowymi, a wschód/zachód słońca to rzeczywiste znaczniki UTC.
+- GIOŚ: bieżące pomiary są podawane w czasie lokalnym. Znacznik godziny opisuje **koniec** 60-minutowego okresu uśredniania (`19:00–20:00`). Wartości są normalizowane do UTC, a oryginalny `source_timestamp` jest zachowany.
+- W godzinie zmiany czasu GIOŚ podaje czas lokalny bez offsetu. Godziny nieistniejące i powtórzone są pomijane, zamiast zgadywania. Może to zostawić widoczną lukę raz w roku.
+- Wszystkie stężenia GIOŚ, w tym CO, są przechowywane i prezentowane w `µg/m³`. Aplikacja nie przelicza CO na `mg/m³`.
+
+### Stacje i mierzone parametry
+
+| Stacja | Id | Typ | Automatyczne kanały godzinowe |
+| --- | ---: | --- | --- |
+| Kossak-Szczuckiej | 789 | tło miejskie | PM10, NO2, O3, SO2 |
+| Partyzantów | 10158 | stacja komunikacyjna | PM2,5, PM10, NO2, CO |
+
+Mapowanie jest stałe i zweryfikowane. Aplikacja nie pobiera metadanych wszystkich stacji kraju i nie wyszukuje stacji położonych blisko użytkownika. Zmiana kanału w GIOŚ jest widoczna jako niedostępny kanał; sposób aktualizacji mapowania opisuje dokument źródeł.
 
 ## Zbieranie, cache i historia
 
-- IMGW jest odpytywane najwyżej raz na 10 minut. Kolektor działa od startu aplikacji, także bez odwiedzin, i wykonuje pierwszą próbę od razu. Żądania HTTP korzystają z tego samego limitu i tej samej blokady, więc ruch na stronie nie zwiększa liczby pobrań.
-- Prognoza jest odświeżana najwyżej raz na 30 minut. Cache jest niezależny od IMGW, współdzielony przez odwiedzających, a nieudane próby są ograniczane tym samym interwałem. Po błędzie, w tym HTTP 429, ostatnia poprawna prognoza pozostaje widoczna jako `stale`; po dwóch godzinach bez sukcesu również jest oznaczana jako nieaktualna.
-- Normalne zużycie to około 144 żądań IMGW i 48 żądań Open-Meteo na dobę. Awaria jednego dostawcy nie wyłącza drugiego.
-- Obserwacje są zapisywane w SQLite (standardowa biblioteka Pythona) jako liczby całkowite mikrosekund epoki UTC. Klucz to stacja + czas pomiaru. Powtórne pobranie tego samego pomiaru nie tworzy duplikatu.
-- Poprawka z tym samym czasem pomiaru zastępuje **cały** zapis wartościami z najnowszego poprawnego pobrania; pola nie są łączone między wersjami. Starsze pobranie nie nadpisuje nowszego. Starsza, ale poprawna obserwacja może uzupełnić historię, nigdy nie zastępuje jednak aktualnego pomiaru.
-- Po restarcie najnowszy zapis jest odtwarzany z bazy, a historia pozostaje dostępna. Baza tworzy się idempotentnie; nie ma migracji ani automatycznego usuwania danych. Przy nominalnym ruchu to około 24–25 wierszy na dobę (ok. 9 tys. rocznie); 144 to liczba prób pobrania, a nie wierszy. Retencja nie jest potrzebna. Aby wyczyścić historię, zatrzymaj aplikację i usuń plik bazy wraz z plikami `-wal`/`-shm`.
-- Nowa instalacja zaczyna z pustą historią. Aplikacja nie importuje archiwów IMGW i nie wypełnia historii danymi demonstracyjnymi ani prognozami.
+- IMGW jest odpytywane najwyżej raz na 10 minut, Open-Meteo i GIOŚ raz na 30 minut. Każdy dostawca ma niezależną pętlę, własny budżet i własne znaczniki ostatniej próby oraz ostatniego sukcesu.
+- Kolektor startuje od razu, także bez odwiedzin. Żądania HTTP mają limity czasu, rozmiaru i przekierowań; 429 respektuje `Retry-After` w granicach bezpieczeństwa.
+- Normalne zużycie: około 144 żądań IMGW, 48 Open-Meteo i 480 GIOŚ na dobę (8 kanałów + 2 indeksy co 30 minut). Strony metadanych GIOŚ nie są pobierane w czasie działania. Przy nieoczekiwanej paginacji liczba żądań GIOŚ jest ograniczona do maksymalnie 1248 na dobę.
+- Czytanie panelu i API nie wykonuje żądań do dostawców i nie czeka na ich blokady. Podczas trwającego odświeżania nadal serwowany jest poprzedni spójny snapshot.
+- GIOŚ przy pierwszym pobraniu dostarcza około trzech dni danych, więc wykres 24-godzinny jest użyteczny od razu, bez czekania dobę.
+- Obserwacje IMGW trafiają do tabeli `observations`, a jakość powietrza do `air_quality_observations`. Klucz GIOŚ obejmuje stację, kanał i czas obserwacji.
+- Numeryczna poprawka z nowszym czasem pobrania zastępuje wartość i zdejmuje unieważnienie. Starsze pobranie nie nadpisuje nowszego. Jawny `null` dla godziny starszej niż dwie godziny oznacza unieważnienie istniejącego wpisu; `null` dla bieżącej godziny jest ignorowany. Błąd żądania nigdy nie usuwa historii.
+- Po restarcie odtwarzane są ostatnie pomiary z bazy. Oficjalny indeks GIOŚ nie jest zapisywany; po restarcie jest niedostępny do pierwszego udanego odświeżenia i nie jest rekonstruowany ze stężeń.
+- Inicjalizacja schematu jest addytywna i idempotentna. Aplikacja nie usuwa ani nie migruje destrukcyjnie istniejącej bazy.
+- Baza używa SQLite w trybie WAL, `busy_timeout = 5 s` i krótkich połączeń. Przy typowym ruchu przybywa około 9 tys. wierszy pogody i 70 tys. wierszy jakości powietrza rocznie; bez retencji odpowiada to kilkunastu megabajtom rocznie. Szczegóły backupu i wzrostu: [docs/operations.md](docs/operations.md).
 
-## Źródła, jednostki i ograniczenia
+## Bezpieczeństwo i prywatność
 
-### IMGW-PIB
-
-- Stacja synoptyczna **12600 Bielsko-Biała**, wysokość 396 m n.p.m.
-- Endpoint (stały): <https://danepubliczne.imgw.pl/api/data/synop/id/12600>
-- Dokumentacja: <https://danepubliczne.imgw.pl/pl/apiinfo>
-- Jednostki: temperatura °C, wilgotność %, wiatr m/s zamieniany na km/h, kierunek °, ciśnienie hPa, suma opadu mm.
-- `data_pomiaru` i `godzina_pomiaru` są interpretowane jako UTC. Dokumentacja nie deklaruje strefy wprost; przyjęto konwencję SYNOP i potwierdzono empirycznie, że publikacja następuje zwykle około 15 minut po pełnej godzinie UTC. Interfejs prezentuje czas w `Europe/Warsaw`, a `observed_at` w API ma jawny offset.
-- `predkosc_wiatru` jest podawana w m/s. Publiczne API nie dokumentuje okresu uśredniania, więc wartość jest opisana jako pomiar wiatru, a nie poryw.
-- Pole `cisnienie` nie ma potwierdzonego poziomu odniesienia w publicznym API. Interfejs nie twierdzi, że jest to ciśnienie na poziomie morza, i pokazuje zastrzeżenie „poziom odniesienia nieokreślony”.
-- Okres akumulacji `suma_opadu` nie jest jednoznacznie udokumentowany. Wartość jest prezentowana jako „suma z pomiaru · okres nieokreślony”; nie służy do wnioskowania, że w danej chwili pada.
-- Kierunek wiatru 0–360° jest mapowany na 16-punktową różę wiatrów; 360° oznacza północ. Wartości spoza zakresu są odrzucane.
-- Każde opcjonalne pole jest walidowane niezależnie. Wartości nieliczbowe, nieskończone i spoza przyjętych zakresów stają się `null`; temperatura i identyfikator stacji są wymagane. Znaczniki czasu przekraczające bieżący czas o więcej niż 10 minut są odrzucane; regresywna odpowiedź nie zastępuje nowszego pomiaru, ale może uzupełnić historię.
-- Wymagana atrybucja: „Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.” Ponieważ dane są normalizowane, interfejs zawiera też: „Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.”
-- Dane IMGW są bezpłatne do celów prywatnych; dane o wysokiej wartości mają szersze zasady ponownego wykorzystania. Komercyjne użycie poza tym zakresem może wymagać umowy z IMGW-PIB. Szczegóły: [regulamin](https://danepubliczne.imgw.pl/pl/regulations).
-
-### Open-Meteo
-
-- Stała lokalizacja: **Bielsko-Biała, centrum**, `49.8224° N, 19.0435° E`. Open-Meteo może użyć najbliższego oczka siatki; parametry zapytania są stałe i nie pochodzą od użytkownika.
-- Endpoint: <https://api.open-meteo.com/v1/forecast>
-- Dokumentacja: <https://open-meteo.com/en/docs>
-- Warunki i limity: <https://open-meteo.com/en/pricing>
-- Pobierane są tylko potrzebne zmienne: temperatura, prawdopodobieństwo opadu i kod pogody godzinowo oraz temperatura min./maks., kod pogody, maksymalne prawdopodobieństwo opadu, wschód i zachód słońca dziennie.
-- Zapytanie używa `timeformat=unixtime` i `timezone=Europe/Warsaw`. Godziny są przechowywane i zwracane jako jednoznaczne znaczniki UTC; daty dzienne są lokalnymi datami kalendarzowymi. Przejścia czasu letniego/zimowego są obsługiwane przez rzeczywiste znaczniki czasu, bez deduplikowania powtórzonych godzin lokalnych.
-- Kody WMO są mapowane na polskie opisy i lokalne ikony. Nieznany kod degraduje się do „Nieznane warunki”, a brak wartości do „Brak danych”.
-- Prognoza jest danymi modelowymi, nie pomiarem IMGW. Czas pobrania jest przechowywany osobno od czasu ważności godzin; nie znamy czasu inicjalizacji modelu i nie jest on prezentowany.
-- Dane Open-Meteo są udostępniane na licencji [CC BY 4.0](https://open-meteo.com/en/license). Wersja darmowa jest przeznaczona do użytku niekomercyjnego; aplikacja nie wyświetla reklam ani nie pobiera opłat.
-
-## Prywatność
-
-Brak kont, reklam, analityki i śledzenia. Przeglądarka ładuje wyłącznie zasoby z tego serwera i nie wykonuje żadnych żądań do IMGW ani Open-Meteo. Dane zewnętrzne pobiera wyłącznie backend.
+- Brak kont, reklam, analityki i śledzenia. Przeglądarka ładuje wyłącznie zasoby z tego serwera i nie wykonuje żądań do IMGW, Open-Meteo ani GIOŚ.
+- Adresy dostawców są stałe; nie ma dowolnych żądań wychodzących ani publicznych endpointów zapisu.
+- Zapytania SQL są parametryzowane, a dane dostawców traktowane jako niezaufane. Błędy wewnętrzne nie są ujawniane w HTML/API.
+- Nagłówki bezpieczeństwa obejmują m.in. restrykcyjny CSP bez inline script/style, `nosniff`, `no-referrer`, `DENY` dla ramek oraz `base-uri`/`form-action`.
+- Zależności są zablokowane w `uv.lock`. Lokalny `pip-audit` nie zgłosił znanych podatności w dniu weryfikacji.
 
 ## Sprawdzenia
 
@@ -99,26 +106,45 @@ uv run ruff format --check .
 uv run pytest
 ```
 
-Testy są deterministyczne: używają tymczasowych baz, wstrzykiwanych zegarów i atrap HTTP; nie usypiają i nie łączą się z publicznymi API. CI w GitHub Actions uruchamia te same polecenia na Pythonie 3.12.
+Testy są deterministyczne: używają tymczasowych baz, wstrzykiwanych zegarów, kontrolowanych zadań asynchronicznych, atrap HTTP i zapisanych odpowiedzi dostawców. Nie usypiają i nie łączą się z publicznymi API. CI w GitHub Actions uruchamia te same polecenia na Pythonie 3.12.
+
+Opcjonalny audyt zależności:
+
+```bash
+uvx --from pip-audit pip-audit
+```
 
 ## Testy manualne
 
 Po uruchomieniu aplikacji:
 
-1. Otwórz <http://127.0.0.1:8000/> i sprawdź aktualny pomiar: dużą temperaturę, stan (`Aktualne` / `Nieaktualne` / `Niedostępne`), czas pomiaru i pobrania, cztery kafelki oraz źródło IMGW.
-2. Sprawdź sekcję historii: przełącz temperaturę/wilgotność/ciśnienie, min./maks., etykiety osi, czas lokalny, braki danych i komunikat o pokryciu. Na nowej instalacji powinien być komunikat o zbieraniu historii.
-3. Sprawdź prognozę: 24 godziny, pięć dni, ikony, prawdopodobieństwo opadu, wspólną skalę temperatur, wschód/zachód i etykietę „prognoza modelowa”. Nie może ona wyglądać jak pomiar IMGW.
-4. Porównaj dane z API:
+1. Otwórz <http://127.0.0.1:8000/> i sprawdź aktualny pomiar IMGW: dużą temperaturę, stan, czas pomiaru i pobrania, kafelki oraz źródło.
+2. Sprawdź sekcję jakości powietrza: dwie stacje, typ stacji, oficjalny indeks z kategorią i czasem obliczenia, wartości z jednostkami, okresy uśredniania, aktualność, stany braku danych i informację o nieobsługiwanych parametrach. Upewnij się, że brak pomiaru nie jest pokazany jako zero.
+3. Przełącz wykres jakości powietrza między PM2,5, PM10, NO2, O3, SO2 i CO. Sprawdź wspólną skalę, dwie różne linie, legendę, przerwy w danych i tabelę dokładnych wartości.
+4. Sprawdź historię pogody: przełącz temperature/wilgotność/ciśnienie, min./maks., etykiety osi i komunikat o pokryciu.
+5. Sprawdź prognozę: 24 godziny, pięć dni, ikony nocne, prawdopodobieństwo opadu, wschód/zachód i etykietę „prognoza modelowa”. Nie może ona wyglądać jak pomiar IMGW.
+6. Porównaj dane z API:
 
    ```bash
    curl -s http://127.0.0.1:8000/api/weather/current | python3 -m json.tool --no-ensure-ascii
-   curl -s http://127.0.0.1:8000/api/weather/history | python3 -m json.tool --no-ensure-ascii
-   curl -s http://127.0.0.1:8000/api/weather/forecast | python3 -m json.tool --no-ensure-ascii
+   curl -s http://127.0.0.1:8000/api/air-quality/current | python3 -m json.tool --no-ensure-ascii
+   curl -s 'http://127.0.0.1:8000/api/air-quality/history?pollutant=pm10' | python3 -m json.tool --no-ensure-ascii
+   curl -s http://127.0.0.1:8000/healthz
+   curl -s http://127.0.0.1:8000/readyz
    ```
 
-   Sprawdź `observed_at` z offsetem, `fetched_at`/`retrieved_at` w UTC, `status`, puste wartości jako `null` oraz źródła i jednostki.
-5. Sprawdź cache: dwa żądania IMGW w ciągu 10 minut powinny mieć ten sam `fetched_at`; prognoza w ciągu 30 minut ten sam `retrieved_at`. Restart procesu nie usuwa historii, ale opróżnia cache prognozy.
-6. Zostaw aplikację na ponad 10 minut bez odwiedzin. W bazie/historii powinny pojawić się nowe obserwacje; po restarcie panel nadal je pokazuje.
-7. Sprawdź responsywność przy 360 px, 768 px i szerokości desktopowej: brak poziomego przewijania strony, wygodne kafelki, przewijany pasek godzinowy, tryb jasny i ciemny, powiększenie 200%, widoczny focus klawiatury i statusy opisane tekstem, nie tylko kolorem.
-8. Sprawdź prywatność w DevTools → Network: strona ładuje tylko własne `/static/...`; nie ma JavaScriptu ani żądań do IMGW/Open-Meteo z przeglądarki.
-9. Stany `stale`/`unavailable` i awarie dostawców są pokryte testami. Opcjonalnie można sprawdzić je ręcznie, odcinając dostęp do odpowiedniego źródła; panel powinien zachować ostatnie poprawne dane i nie ujawniać szczegółów błędu.
+7. Sprawdź cache: dwa odświeżenia w krótkim odstępie nie powinny zwiększać liczby pobrań; po restarcie historia i ostatnie pomiary pozostają, a indeks GIOŚ wraca po pierwszym odświeżeniu.
+8. Zostaw aplikację na ponad 30 minut bez odwiedzin. Powinny pojawić się nowe pomiary GIOŚ i prognoza; panel nadal działa po restarcie.
+9. Sprawdź responsywność przy 360 px, 768 px i szerokości desktopowej, w trybie jasnym i ciemnym, przy powiększeniu tekstu do 200%: brak poziomego przewijania, czytelne wykresy i tabele, widoczny focus klawiatury, stany opisane tekstem, nie tylko kolorem.
+10. Sprawdź DevTools → Network: strona ładuje tylko własne `/static/...`; nie ma JavaScriptu ani żądań do dostawców. Sprawdź, że CSP nie zgłasza naruszeń.
+11. Stany `stale`/`unavailable`, awarie pojedynczych kanałów i bazy są pokryte testami. Opcjonalnie sprawdź je ręcznie, odcinając dostęp do źródła lub wskazując bazę w katalogu bez prawa zapisu.
+
+## Znane ograniczenia
+
+- Mapowanie stacji i czujników jest stałe; zmiana po stronie GIOŚ wymaga świadomej aktualizacji kodu i testów.
+- Nie istnieje archiwum długoterminowe, retencja, zakresy dowolne ani forecast jakości powietrza.
+- Aplikacja nie oblicza własnego indeksu miejskiego i nie porównuje stężeń godzinowych z normami rocznymi lub dobowymi jako „przekroczenia”.
+- Godziny niejednoznaczne przy zmianie czasu są pomijane; nie są zgadywane ani scalane.
+- Indeks GIOŚ nie jest trwały między restartami.
+- Panel jest publiczny i nie ma uwierzytelniania; jest przeznaczony do odczytu.
+- Wdrożenie produkcyjne, systemd, HTTPS, reverse proxy, DNS, CD i monitoring zewnętrzny należą do Milestone 4.
