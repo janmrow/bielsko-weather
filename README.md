@@ -54,7 +54,7 @@ Odpowiedzi dynamiczne mają `Cache-Control: no-store`. Pola obecne wcześniej w 
 - Normalne zużycie to około 144 żądań IMGW i 48 żądań Open-Meteo na dobę. Awaria jednego dostawcy nie wyłącza drugiego.
 - Obserwacje są zapisywane w SQLite (standardowa biblioteka Pythona) jako liczby całkowite mikrosekund epoki UTC. Klucz to stacja + czas pomiaru. Powtórne pobranie tego samego pomiaru nie tworzy duplikatu.
 - Poprawka z tym samym czasem pomiaru zastępuje **cały** zapis wartościami z najnowszego poprawnego pobrania; pola nie są łączone między wersjami. Starsze pobranie nie nadpisuje nowszego. Starsza, ale poprawna obserwacja może uzupełnić historię, nigdy nie zastępuje jednak aktualnego pomiaru.
-- Po restarcie najnowszy zapis jest odtwarzany z bazy, a historia pozostaje dostępna. Baza tworzy się idempotentnie; nie ma migracji ani automatycznego usuwania danych. Przy nominalnym ruchu to maksymalnie około 144 wierszy na dobę (ok. 52 tys. rocznie), więc retencja nie jest potrzebna. Aby wyczyścić historię, zatrzymaj aplikację i usuń plik bazy wraz z plikami `-wal`/`-shm`.
+- Po restarcie najnowszy zapis jest odtwarzany z bazy, a historia pozostaje dostępna. Baza tworzy się idempotentnie; nie ma migracji ani automatycznego usuwania danych. Przy nominalnym ruchu to około 24–25 wierszy na dobę (ok. 9 tys. rocznie); 144 to liczba prób pobrania, a nie wierszy. Retencja nie jest potrzebna. Aby wyczyścić historię, zatrzymaj aplikację i usuń plik bazy wraz z plikami `-wal`/`-shm`.
 - Nowa instalacja zaczyna z pustą historią. Aplikacja nie importuje archiwów IMGW i nie wypełnia historii danymi demonstracyjnymi ani prognozami.
 
 ## Źródła, jednostki i ograniczenia
@@ -70,7 +70,7 @@ Odpowiedzi dynamiczne mają `Cache-Control: no-store`. Pola obecne wcześniej w 
 - Pole `cisnienie` nie ma potwierdzonego poziomu odniesienia w publicznym API. Interfejs nie twierdzi, że jest to ciśnienie na poziomie morza, i pokazuje zastrzeżenie „poziom odniesienia nieokreślony”.
 - Okres akumulacji `suma_opadu` nie jest jednoznacznie udokumentowany. Wartość jest prezentowana jako „suma z pomiaru · okres nieokreślony”; nie służy do wnioskowania, że w danej chwili pada.
 - Kierunek wiatru 0–360° jest mapowany na 16-punktową różę wiatrów; 360° oznacza północ. Wartości spoza zakresu są odrzucane.
-- Każde opcjonalne pole jest walidowane niezależnie. Wartości nieliczbowe, nieskończone i spoza przyjętych zakresów stają się `null`; temperatura i identyfikator stacji są wymagane. Przyszłe znaczniki czasu są odrzucane; regresywna odpowiedź nie zastępuje nowszego pomiaru, ale może uzupełnić historię.
+- Każde opcjonalne pole jest walidowane niezależnie. Wartości nieliczbowe, nieskończone i spoza przyjętych zakresów stają się `null`; temperatura i identyfikator stacji są wymagane. Znaczniki czasu przekraczające bieżący czas o więcej niż 10 minut są odrzucane; regresywna odpowiedź nie zastępuje nowszego pomiaru, ale może uzupełnić historię.
 - Wymagana atrybucja: „Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.” Ponieważ dane są normalizowane, interfejs zawiera też: „Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.”
 - Dane IMGW są bezpłatne do celów prywatnych; dane o wysokiej wartości mają szersze zasady ponownego wykorzystania. Komercyjne użycie poza tym zakresem może wymagać umowy z IMGW-PIB. Szczegóły: [regulamin](https://danepubliczne.imgw.pl/pl/regulations).
 

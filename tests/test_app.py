@@ -351,6 +351,7 @@ def test_invalid_metric_is_rejected_in_polish() -> None:
     response = asyncio.run(request_many(app, "/?metric=wind"))[0]
 
     assert response.status_code == 400
+    assert response.headers["cache-control"] == "no-store"
     assert "Nieprawidłowy parametr wykresu" in response.text
     assert "temperatura, wilgotność i ciśnienie" in response.text
 

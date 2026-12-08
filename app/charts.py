@@ -186,9 +186,6 @@ def _bounds(values: list[float], spec: MetricSpec) -> tuple[float, float]:
 
 def _segments(
     points: list[ChartPoint],
-    *,
-    lower: float,
-    upper: float,
 ) -> tuple[tuple[ChartSegment, ...], tuple[ChartPoint, ...]]:
     segment_points: list[list[ChartPoint]] = []
     current: list[ChartPoint] = []
@@ -286,7 +283,7 @@ def build_history_chart(window: HistoryWindow, metric_key: str) -> HistoryChart:
         break_next = False
         previous_time = observed_at
 
-    segments, dots = _segments(points, lower=lower, upper=upper)
+    segments, dots = _segments(points)
 
     y_ticks = tuple(
         ChartTick(
