@@ -10,6 +10,8 @@ BIELSKO_WEATHER_DB_PATH=/var/lib/bielsko-weather/weather.sqlite3 \
   uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
+Dla wdrożenia produkcyjnego zainstaluj zależności bez grupy deweloperskiej: `uv sync --locked`.
+
 - Uruchamiaj **jeden proces** i **jednego workera**. Cache, kolektory i limity dostawców są procesowe.
 - Proces nie wymaga uprawnień roota. Użytkownik usługi musi mieć prawo zapisu do katalogu bazy; katalog jest tworzony przy inicjalizacji, jeśli rodzic jest zapisywalny.
 - Aplikacja nie wymaga zapisu do katalogu źródeł, jeśli ustawiono zewnętrzny `BIELSKO_WEATHER_DB_PATH`.
