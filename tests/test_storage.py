@@ -151,3 +151,15 @@ def test_malformed_stored_rows_are_skipped(tmp_path: Path) -> None:
         connection.close()
 
     assert store.latest() is None
+
+
+def test_from_env_uses_configured_path(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.storage import DB_PATH_ENV
+
+    configured = tmp_path / "custom" / "history.sqlite3"
+    monkeypatch.setenv(DB_PATH_ENV, str(configured))
+    store = ObservationStore.from_env()
+    store.save(observation())
+
+    assert configured.exists()
+    assert store.latest() is not None

@@ -469,3 +469,36 @@ def test_empty_history_api_is_explicit(tmp_path) -> None:
     assert payload["coverage"]["observed_observations"] == 0
     assert payload["observations"] == []
     assert payload["window"]["hours"] == 24
+
+
+def test_history_storage_failure_does_not_break_dashboard(caplog) -> None:
+    class BrokenHistoryStore:
+        def initialize(self) -> None:
+            return None
+
+        def latest(self):
+            return None
+
+        def save(self, observation) -> None:
+            return None
+
+        def history(self, start, end):
+            raise RuntimeError("secret disk detail")
+
+    clock = FrozenClock(BASE_TIME)
+    app = create_app(
+        WeatherService(
+            store=BrokenHistoryStore(),
+            fetch_json=FakeFetch(synop_payload()),
+            clock=clock,
+        ),
+        StaticForecastService(static_forecast_snapshot()),
+    )
+
+    page = asyncio.run(request_many(app, "/"))[0]
+
+    assert page.status_code == 200
+    assert "0,6°C" in page.text
+    assert "Historia jest jeszcze zbierana" in page.text
+    assert "secret disk detail" not in page.text
+    assert "History query failed" in caplog.text

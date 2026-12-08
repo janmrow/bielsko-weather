@@ -595,3 +595,49 @@ def test_persistence_failure_keeps_the_observation_in_memory(caplog) -> None:
     assert snapshot.temperature_c == 0.6
     assert snapshot.status == "fresh"
     assert "Failed to persist IMGW observation" in caplog.text
+
+
+def test_repeated_collection_does_not_duplicate_history(tmp_path) -> None:
+    store = ObservationStore(tmp_path / "weather.sqlite3")
+    clock = FrozenClock(BASE_TIME)
+    service = WeatherService(
+        store=store,
+        fetch_json=FakeFetch(synop_payload(), synop_payload(temperature="0.7")),
+        clock=clock,
+    )
+
+    get_current(service)
+    clock.advance(REFRESH_INTERVAL)
+    get_current(service)
+
+    history = store.history(
+        datetime(2026, 12, 8, 15, tzinfo=UTC),
+        datetime(2026, 12, 8, 17, tzinfo=UTC),
+    )
+
+    assert len(history) == 1
+    assert history[0].temperature_c == 0.7
+
+
+def test_missing_optional_fields_serialize_as_null(tmp_path) -> None:
+    payload = synop_payload()
+    for field in (
+        "wilgotnosc_wzgledna",
+        "predkosc_wiatru",
+        "kierunek_wiatru",
+        "cisnienie",
+        "suma_opadu",
+    ):
+        payload.pop(field)
+
+    clock = FrozenClock(BASE_TIME)
+    service = WeatherService(fetch_json=FakeFetch(payload), clock=clock)
+    api = snapshot_to_api(get_current(service))
+
+    assert api["temperature_c"] == 0.6
+    assert api["relative_humidity_pct"] is None
+    assert api["wind_speed_kmh"] is None
+    assert api["wind_direction_deg"] is None
+    assert api["wind_direction_compass"] is None
+    assert api["pressure_hpa"] is None
+    assert api["precipitation_mm"] is None
