@@ -475,6 +475,11 @@ def parse_index_payload(
         calculated_key, value_key, source_key = _index_pollutant_fields(pollutant)
         pollutant_value = _parse_index_value(item.get(value_key))
         pollutant_calculated = _parse_optional_local(item.get(calculated_key))
+        if (
+            pollutant_calculated is not None
+            and pollutant_calculated > retrieved_at + FUTURE_TOLERANCE
+        ):
+            continue
         if pollutant_value is not None and pollutant_calculated is not None:
             _, pollutant_category = _category_for_value(pollutant_value)
             pollutant_indices.append(
@@ -542,7 +547,7 @@ async def fetch_sensor_series(
                 transport=transport,
             )
         except UpstreamError as exc:
-            if exc.status_code == 400:
+            if exc.status_code == 400 and page == 0:
                 raise UnsupportedSensorError(
                     "Mapped GIOŚ sensor is not available in the current-data API"
                 ) from exc
@@ -702,6 +707,7 @@ class AirQualityService:
         self._last_attempt_at: datetime | None = None
         self._last_success_at: datetime | None = None
         self._storage_available: bool | None = None
+        self._last_write_failed = False
         self._cycle_storage_failed = False
         self._cycle_storage_ok = False
         self._published: _PublishedState | None = None
@@ -735,6 +741,7 @@ class AirQualityService:
             latest = self._store.latest(state.station.station_id, state.sensor.sensor_id)
             if latest is not None:
                 state.reading = latest
+        self._last_write_failed = False
         self._set_storage_available(True)
 
     def _set_storage_available(self, available: bool) -> None:
@@ -778,8 +785,10 @@ class AirQualityService:
             if any(result is True for result in results):
                 self._last_success_at = now
             if self._cycle_storage_failed:
+                self._last_write_failed = True
                 self._set_storage_available(False)
             elif self._cycle_storage_ok:
+                self._last_write_failed = False
                 self._set_storage_available(True)
             self._publish()
 
@@ -1047,7 +1056,8 @@ class AirQualityService:
                     logger.debug("GIOŚ history storage still unavailable")
                 readings = []
             series.append((station, tuple(readings)))
-        self._set_storage_available(storage_available)
+        if not self._last_write_failed:
+            self._set_storage_available(storage_available)
         return AirQualityHistory(
             pollutant=pollutant,
             start=start,

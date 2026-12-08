@@ -364,3 +364,38 @@ def test_transient_http_404_is_not_classified_as_permanently_unsupported(
     monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
     with pytest.raises(UpstreamError):
         asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
+
+
+def test_http_400_on_a_later_page_does_not_disable_the_channel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.http import UpstreamError
+
+    page_zero = {
+        "Lista danych pomiarowych": [
+            {
+                "Kod stanowiska": "SlBielKossak-PM10-1g",
+                "Data": "2026-12-08 19:00:00",
+                "Wartość": 5,
+            }
+        ],
+        "totalPages": 2,
+    }
+
+    async def fake_fetch(url: str, *, params: dict[str, str], **kwargs: Any) -> Any:
+        if params["page"] == "0":
+            return page_zero
+        raise UpstreamError("transient bad request", status_code=400)
+
+    monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
+    with pytest.raises(UpstreamError):
+        asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
+
+
+def test_future_sub_index_timestamp_is_ignored() -> None:
+    payload = fixture("index_kossak.json")
+    payload["AqIndex"]["Data wykonania obliczeń indeksu dla wskaźnika PM10"] = "2026-12-08 22:00:00"
+    index = parse_index_payload(payload, STATIONS[0], retrieved_at=BASE_TIME)
+
+    assert index.available is True
+    assert "pm10" not in {entry.pollutant for entry in index.pollutant_indices}

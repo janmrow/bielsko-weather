@@ -303,6 +303,7 @@ class WeatherService:
         self._last_attempt_at: datetime | None = None
         self._last_refresh_failed = False
         self._storage_available: bool | None = None
+        self._last_write_failed = False
         self._started = False
 
     def _loop_lock(self) -> asyncio.Lock:
@@ -328,6 +329,7 @@ class WeatherService:
                 self._set_storage_available(False)
                 logger.exception("Observation store unavailable; starting without restored history")
             else:
+                self._last_write_failed = False
                 self._set_storage_available(True)
                 if latest is not None and (
                     self._observation is None or latest.observed_at > self._observation.observed_at
@@ -395,7 +397,8 @@ class WeatherService:
         except Exception:
             self._set_storage_available(False)
             raise
-        self._set_storage_available(True)
+        if not self._last_write_failed:
+            self._set_storage_available(True)
         return observations
 
     async def _refresh(self, now: datetime) -> None:
@@ -441,6 +444,7 @@ class WeatherService:
             await asyncio.to_thread(self._store.save, observation)
         except Exception:
             was_available = self._storage_available is not False
+            self._last_write_failed = True
             self._set_storage_available(False)
             if was_available:
                 logger.exception(
@@ -449,6 +453,7 @@ class WeatherService:
             else:
                 logger.debug("IMGW persistence still unavailable")
         else:
+            self._last_write_failed = False
             self._set_storage_available(True)
 
     def _snapshot(self, now: datetime) -> WeatherSnapshot:
