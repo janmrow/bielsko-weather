@@ -35,7 +35,6 @@ MAX_RESPONSE_BYTES = 131_072
 PAGE_SIZE = 200
 MAX_PAGES = 3
 MAX_CONCURRENT_REQUESTS = 3
-MAX_HISTORY_ROWS = 500
 HISTORY_WINDOW = timedelta(hours=24)
 UNIT = "µg/m³"
 
@@ -336,12 +335,6 @@ def _parse_index_value(value: Any) -> int | None:
     return int(value)
 
 
-def _parse_index_category(value: Any) -> tuple[str, str] | None:
-    if not isinstance(value, str):
-        return None
-    return INDEX_CATEGORIES.get(value.strip())
-
-
 def _category_for_value(value: int | None) -> tuple[str, str]:
     if value is None:
         return ("none", "Brak indeksu")
@@ -427,8 +420,9 @@ def parse_sensor_payload(
         )
     )
     latest_valid = readings[-1].observed_at if readings else None
-    latest_missing = newest_upstream_at is not None and (
-        latest_valid is None or newest_upstream_at > latest_valid
+    latest_missing = not readings or (
+        newest_upstream_at is not None
+        and (latest_valid is None or newest_upstream_at > latest_valid)
     )
     return SensorSeries(
         readings=readings,
@@ -548,7 +542,7 @@ async def fetch_sensor_series(
                 transport=transport,
             )
         except UpstreamError as exc:
-            if exc.status_code in (400, 404, 410):
+            if exc.status_code == 400:
                 raise UnsupportedSensorError(
                     "Mapped GIOŚ sensor is not available in the current-data API"
                 ) from exc
@@ -578,10 +572,11 @@ async def fetch_sensor_series(
 
     merged = {item.observed_at: item for item in readings}
     ordered = tuple(sorted(merged.values(), key=lambda item: item.observed_at))
+    valid_timestamps = set(merged)
     latest_valid = ordered[-1].observed_at if ordered else None
     return SensorSeries(
         readings=ordered,
-        invalidations=tuple(sorted(set(invalidations))),
+        invalidations=tuple(sorted(set(invalidations) - valid_timestamps)),
         newest_upstream_at=newest,
         latest_missing=latest_missing
         or (newest is not None and (latest_valid is None or newest > latest_valid)),

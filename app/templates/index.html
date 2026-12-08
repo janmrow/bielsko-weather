@@ -679,6 +679,7 @@
         {% else %}
         <div class="empty-state">
           <p class="empty-title">Prognoza dzienna jest niedostępna.</p>
+          {% if forecast.detail %}<p>{{ forecast.detail }}</p>{% endif %}
           <p>Spróbuj ponownie później.</p>
         </div>
         {% endif %}

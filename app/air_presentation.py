@@ -242,7 +242,7 @@ def build_air_quality_view(
 
     supported_station_ids = {station.station_id for station, _ in history.series}
     unsupported_stations = [
-        station.short_name
+        station.station.short_name
         for station in snapshot.stations
         if station.station.station_id not in supported_station_ids
     ]

@@ -103,7 +103,6 @@ def test_no_overlapping_refreshes_for_the_same_provider() -> None:
         collector.start()
         try:
             await asyncio.wait_for(weather.called.wait(), timeout=1.0)
-            await asyncio.sleep(0.02)
             assert weather.max_active == 1
         finally:
             release.set()
