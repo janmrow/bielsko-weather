@@ -7,7 +7,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -32,7 +32,7 @@ Status = Literal["fresh", "stale", "unavailable"]
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UA = "BielskoWeather/0.2"
 
-_UNITS = {
+UNITS = {
     "temperature_c": "°C",
     "relative_humidity_pct": "%",
     "wind_speed_kmh": "km/h",
@@ -59,6 +59,16 @@ _COMPASS_POINTS = (
     ("NW", "północno-zachodni"),
     ("NNW", "północno-północno-zachodni"),
 )
+
+
+class ObservationArchive(Protocol):
+    def initialize(self) -> None: ...
+
+    def save(self, observation: Observation) -> None: ...
+
+    def latest(self) -> Observation | None: ...
+
+    def history(self, start: datetime, end: datetime) -> list[Observation]: ...
 
 
 @dataclass(frozen=True)
@@ -273,9 +283,17 @@ class WeatherService:
     def __init__(
         self,
         *,
+        store: ObservationArchive | None = None,
         fetch_json: Callable[[], Awaitable[dict[str, Any]]] = fetch_imgw_synop,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
+        if store is None:
+            # Imported lazily to keep storage and observation modules independent.
+            from .storage import ObservationStore
+
+            store = ObservationStore.from_env()
+
+        self._store = store
         self._fetch_json = fetch_json
         self._clock = clock
         # asyncio locks bind to one event loop. A lock per loop keeps the
@@ -285,6 +303,7 @@ class WeatherService:
         self._observation: Observation | None = None
         self._last_attempt_at: datetime | None = None
         self._last_refresh_failed = False
+        self._started = False
 
     def _loop_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -294,7 +313,28 @@ class WeatherService:
             self._locks[loop] = lock
         return lock
 
+    async def start(self) -> None:
+        """Initialize storage and restore the latest persisted observation once."""
+        if self._started:
+            return
+
+        async with self._loop_lock():
+            if self._started:
+                return
+            try:
+                await asyncio.to_thread(self._store.initialize)
+                latest = await asyncio.to_thread(self._store.latest)
+            except Exception:
+                logger.exception("Observation store unavailable; starting without restored history")
+            else:
+                if latest is not None and (
+                    self._observation is None or latest.observed_at > self._observation.observed_at
+                ):
+                    self._observation = latest
+            self._started = True
+
     async def get_current(self) -> WeatherSnapshot:
+        await self.start()
         async with self._loop_lock():
             now = self._clock()
             if self._should_refresh(now):
@@ -304,12 +344,20 @@ class WeatherService:
 
     async def refresh_if_due(self) -> WeatherSnapshot:
         """Refresh when the shared request budget allows it, then snapshot."""
+        await self.start()
         async with self._loop_lock():
             now = self._clock()
             if self._should_refresh(now):
                 await self._refresh(now)
 
             return self._snapshot(self._clock())
+
+    def now(self) -> datetime:
+        return self._clock()
+
+    async def read_history(self, start: datetime, end: datetime) -> list[Observation]:
+        await self.start()
+        return await asyncio.to_thread(self._store.history, start, end)
 
     async def _refresh(self, now: datetime) -> None:
         self._last_attempt_at = now
@@ -324,10 +372,22 @@ class WeatherService:
         if self._observation is not None and candidate.observed_at < self._observation.observed_at:
             logger.warning("IMGW returned an older observation; keeping cached data")
             self._last_refresh_failed = True
+            # A valid older observation may still fill a history gap, but it
+            # must never replace the current snapshot.
+            await self._persist(candidate)
             return
 
         self._observation = candidate
         self._last_refresh_failed = False
+        await self._persist(candidate)
+
+    async def _persist(self, observation: Observation) -> None:
+        try:
+            await asyncio.to_thread(self._store.save, observation)
+        except Exception:
+            logger.exception(
+                "Failed to persist IMGW observation; keeping the valid observation in memory"
+            )
 
     def _should_refresh(self, now: datetime) -> bool:
         return self._last_attempt_at is None or now - self._last_attempt_at >= REFRESH_INTERVAL
@@ -391,5 +451,5 @@ def snapshot_to_api(snapshot: WeatherSnapshot) -> dict[str, Any]:
         "fetched_at": fetched_at,
         "timezone": snapshot.timezone,
         "status": snapshot.status,
-        "units": _UNITS,
+        "units": UNITS,
     }
