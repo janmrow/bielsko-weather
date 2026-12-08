@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from app.storage import ObservationStore
 from app.weather import (
     FRESHNESS_THRESHOLD,
     REFRESH_INTERVAL,
@@ -498,3 +499,99 @@ def test_concurrent_calls_share_one_refresh() -> None:
     assert calls == 1
     assert all(snapshot.status == "fresh" for snapshot in snapshots)
     assert all(snapshot.temperature_c == 0.6 for snapshot in snapshots)
+
+
+def test_observation_is_restored_after_restart(tmp_path) -> None:
+    path = tmp_path / "weather.sqlite3"
+    first = WeatherService(
+        store=ObservationStore(path),
+        fetch_json=FakeFetch(synop_payload()),
+        clock=FrozenClock(BASE_TIME),
+    )
+    asyncio.run(first.get_current())
+
+    restarted = WeatherService(
+        store=ObservationStore(path),
+        fetch_json=FakeFetch(RuntimeError("network down")),
+        clock=FrozenClock(BASE_TIME + timedelta(minutes=1)),
+    )
+    snapshot = asyncio.run(restarted.get_current())
+
+    assert snapshot.temperature_c == 0.6
+    assert snapshot.observed_at == datetime(2026, 12, 8, 16, tzinfo=UTC)
+    assert snapshot.fetched_at == BASE_TIME
+    assert snapshot.status == "stale"
+
+
+def test_restored_latest_is_not_replaced_by_an_older_upstream_response(tmp_path) -> None:
+    path = tmp_path / "weather.sqlite3"
+    first = WeatherService(
+        store=ObservationStore(path),
+        fetch_json=FakeFetch(synop_payload(temperature="5.0", hour="16")),
+        clock=FrozenClock(BASE_TIME),
+    )
+    asyncio.run(first.get_current())
+
+    restarted = WeatherService(
+        store=ObservationStore(path),
+        fetch_json=FakeFetch(synop_payload(temperature="-5.0", hour="15")),
+        clock=FrozenClock(BASE_TIME + timedelta(minutes=1)),
+    )
+    snapshot = asyncio.run(restarted.get_current())
+
+    assert snapshot.temperature_c == 5.0
+    assert snapshot.observed_at == datetime(2026, 12, 8, 16, tzinfo=UTC)
+    assert snapshot.status == "stale"
+
+
+def test_regressive_observation_is_archived_without_replacing_current(tmp_path) -> None:
+    path = tmp_path / "weather.sqlite3"
+    store = ObservationStore(path)
+    clock = FrozenClock(BASE_TIME)
+    fetch = FakeFetch(
+        synop_payload(temperature="5.0", hour="16"),
+        synop_payload(temperature="-5.0", hour="15"),
+    )
+    service = WeatherService(store=store, fetch_json=fetch, clock=clock)
+
+    current = get_current(service)
+    clock.advance(REFRESH_INTERVAL)
+    regressed = get_current(service)
+
+    history = store.history(
+        datetime(2026, 12, 8, 14, tzinfo=UTC),
+        datetime(2026, 12, 8, 17, tzinfo=UTC),
+    )
+
+    assert current.temperature_c == 5.0
+    assert regressed.temperature_c == 5.0
+    assert regressed.status == "stale"
+    assert [(item.observed_at.hour, item.temperature_c) for item in history] == [
+        (15, -5.0),
+        (16, 5.0),
+    ]
+
+
+def test_persistence_failure_keeps_the_observation_in_memory(caplog) -> None:
+    class FailingStore:
+        def initialize(self) -> None:
+            return None
+
+        def latest(self):
+            return None
+
+        def save(self, observation) -> None:
+            raise RuntimeError("disk full")
+
+    clock = FrozenClock(BASE_TIME)
+    service = WeatherService(
+        store=FailingStore(),
+        fetch_json=FakeFetch(synop_payload()),
+        clock=clock,
+    )
+
+    snapshot = get_current(service)
+
+    assert snapshot.temperature_c == 0.6
+    assert snapshot.status == "fresh"
+    assert "Failed to persist IMGW observation" in caplog.text

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from .collector import ObservationCollector
+from .history import HISTORY_WINDOW, build_history_window, history_to_api
 from .weather import (
     SOURCE_HOME_URL,
     WARSAW_TZ,
@@ -88,14 +92,28 @@ def _template_context(snapshot: WeatherSnapshot) -> dict[str, Any]:
     }
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await app.state.weather.start()
+    collector = ObservationCollector(app.state.weather)
+    app.state.collector = collector
+    collector.start()
+    try:
+        yield
+    finally:
+        await collector.stop()
+
+
 def create_app(service: WeatherService | None = None) -> FastAPI:
     app = FastAPI(
         title="Bielsko Weather",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=_lifespan,
     )
     app.state.weather = service or WeatherService()
+    app.state.collector = None
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
     @app.get("/", response_class=HTMLResponse)
@@ -114,6 +132,15 @@ def create_app(service: WeatherService | None = None) -> FastAPI:
         snapshot = await request.app.state.weather.get_current()
         response.headers["Cache-Control"] = "no-store"
         return snapshot_to_api(snapshot)
+
+    @app.get("/api/weather/history")
+    async def weather_history(request: Request, response: Response) -> dict[str, Any]:
+        service = request.app.state.weather
+        end = service.now()
+        start = end - HISTORY_WINDOW
+        observations = await service.read_history(start, end)
+        response.headers["Cache-Control"] = "no-store"
+        return history_to_api(build_history_window(observations, start, end))
 
     return app
 

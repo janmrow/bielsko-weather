@@ -8,7 +8,8 @@ import httpx
 from fastapi import FastAPI
 
 from app.main import create_app
-from app.weather import REFRESH_INTERVAL, WeatherService
+from app.storage import ObservationStore
+from app.weather import REFRESH_INTERVAL, Observation, WeatherService
 
 BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
 
@@ -167,3 +168,38 @@ def test_static_assets_are_served() -> None:
     assert css.headers["content-type"].startswith("text/css")
     assert icon.status_code == 200
     assert icon.headers["content-type"].startswith("image/svg+xml")
+
+
+def test_history_api_is_bounded_and_chronological(tmp_path) -> None:
+    store = ObservationStore(tmp_path / "weather.sqlite3")
+    start = BASE_TIME - timedelta(hours=24)
+    for observed_at, temperature in (
+        (start - timedelta(minutes=1), 99.0),
+        (start, -4.0),
+        (start + timedelta(hours=2), -3.0),
+        (BASE_TIME, -2.0),
+    ):
+        store.save(
+            Observation(
+                temperature_c=temperature,
+                observed_at=observed_at,
+                fetched_at=observed_at + timedelta(minutes=5),
+                relative_humidity_pct=80.0,
+            )
+        )
+
+    app = create_app(
+        WeatherService(
+            store=store,
+            fetch_json=FakeFetch(RuntimeError("not used")),
+            clock=FrozenClock(BASE_TIME),
+        )
+    )
+    response = asyncio.run(request_many(app, "/api/weather/history"))[0]
+
+    payload = response.json()
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert payload["window"]["hours"] == 24
+    assert payload["coverage"]["observed_observations"] == 3
+    assert [item["temperature_c"] for item in payload["observations"]] == [-4.0, -3.0, -2.0]

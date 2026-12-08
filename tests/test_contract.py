@@ -10,6 +10,7 @@ import pytest
 
 from app import weather
 from app.main import create_app
+from app.storage import ObservationStore
 from app.weather import (
     FRESHNESS_THRESHOLD,
     MAX_RESPONSE_BYTES,
@@ -227,16 +228,22 @@ def test_page_renders_warsaw_time_with_dst_offset(
     assert expected_display in page.text
 
 
-def test_api_timestamps_are_timezone_aware() -> None:
+def test_api_timestamps_are_timezone_aware(tmp_path) -> None:
     winter = FrozenClock(datetime(2026, 12, 8, 17, 5, tzinfo=UTC))
     payload = asyncio.run(
-        WeatherService(fetch_json=FakeFetch(synop_payload(hour="16")), clock=winter).get_current()
+        WeatherService(
+            store=ObservationStore(tmp_path / "winter.sqlite3"),
+            fetch_json=FakeFetch(synop_payload(hour="16")),
+            clock=winter,
+        ).get_current()
     )
     winter_api = weather.snapshot_to_api(payload)
     summer = FrozenClock(datetime(2026, 7, 1, 13, 0, tzinfo=UTC))
     payload = asyncio.run(
         WeatherService(
-            fetch_json=FakeFetch(synop_payload(date="2026-07-01", hour="12")), clock=summer
+            store=ObservationStore(tmp_path / "summer.sqlite3"),
+            fetch_json=FakeFetch(synop_payload(date="2026-07-01", hour="12")),
+            clock=summer,
         ).get_current()
     )
     summer_api = weather.snapshot_to_api(payload)
