@@ -156,11 +156,195 @@ def test_api_payload_converts_observation_to_warsaw_time() -> None:
             "url": "https://danepubliczne.imgw.pl/api/data/synop/id/12600",
         },
         "temperature_c": 0.6,
+        "relative_humidity_pct": 93.0,
+        "wind_speed_kmh": 10.8,
+        "wind_direction_deg": 250.0,
+        "wind_direction_compass": "WSW",
+        "wind_direction_label": "zachodnio-południowo-zachodni",
+        "pressure_hpa": 1023.2,
+        "precipitation_mm": 0.01,
         "observed_at": "2026-12-08T17:00:00+01:00",
         "fetched_at": "2026-12-08T17:05:00Z",
         "timezone": "Europe/Warsaw",
         "status": "fresh",
+        "units": {
+            "temperature_c": "°C",
+            "relative_humidity_pct": "%",
+            "wind_speed_kmh": "km/h",
+            "wind_direction_deg": "°",
+            "pressure_hpa": "hPa",
+            "precipitation_mm": "mm",
+        },
     }
+
+
+def test_optional_measurements_are_normalized() -> None:
+    clock = FrozenClock(BASE_TIME)
+    fetch = FakeFetch(synop_payload())
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+
+    assert snapshot.relative_humidity_pct == 93.0
+    assert snapshot.wind_speed_kmh == 10.8
+    assert snapshot.wind_direction_deg == 250.0
+    assert snapshot.wind_direction_compass == "WSW"
+    assert snapshot.pressure_hpa == 1023.2
+    assert snapshot.precipitation_mm == 0.01
+    assert snapshot.status == "fresh"
+
+
+def test_missing_optional_measurements_do_not_invalidate_temperature() -> None:
+    payload = synop_payload()
+    for field in (
+        "wilgotnosc_wzgledna",
+        "predkosc_wiatru",
+        "kierunek_wiatru",
+        "cisnienie",
+        "suma_opadu",
+    ):
+        payload.pop(field)
+
+    clock = FrozenClock(BASE_TIME)
+    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+
+    assert snapshot.temperature_c == 0.6
+    assert snapshot.status == "fresh"
+    assert snapshot.relative_humidity_pct is None
+    assert snapshot.wind_speed_kmh is None
+    assert snapshot.wind_direction_deg is None
+    assert snapshot.wind_direction_compass is None
+    assert snapshot.pressure_hpa is None
+    assert snapshot.precipitation_mm is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("wilgotnosc_wzgledna", "abc"),
+        ("wilgotnosc_wzgledna", 101),
+        ("wilgotnosc_wzgledna", -1),
+        ("wilgotnosc_wzgledna", "nan"),
+        ("predkosc_wiatru", "inf"),
+        ("predkosc_wiatru", 121),
+        ("kierunek_wiatru", 361),
+        ("kierunek_wiatru", -1),
+        ("cisnienie", 799),
+        ("cisnienie", 1101),
+        ("suma_opadu", -0.1),
+        ("suma_opadu", 501),
+    ],
+)
+def test_invalid_optional_measurement_is_null_but_temperature_remains(
+    field: str, value: Any
+) -> None:
+    payload = synop_payload()
+    payload[field] = value
+
+    clock = FrozenClock(BASE_TIME)
+    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+
+    assert snapshot.temperature_c == 0.6
+    assert snapshot.status == "fresh"
+    assert getattr(snapshot, _snapshot_field(field)) is None
+
+
+def _snapshot_field(payload_field: str) -> str:
+    return {
+        "wilgotnosc_wzgledna": "relative_humidity_pct",
+        "predkosc_wiatru": "wind_speed_kmh",
+        "kierunek_wiatru": "wind_direction_deg",
+        "cisnienie": "pressure_hpa",
+        "suma_opadu": "precipitation_mm",
+    }[payload_field]
+
+
+def test_zero_optional_measurements_are_preserved() -> None:
+    payload = synop_payload()
+    payload.update(
+        {
+            "wilgotnosc_wzgledna": "0",
+            "predkosc_wiatru": "0",
+            "kierunek_wiatru": "0",
+            "cisnienie": "1000",
+            "suma_opadu": "0",
+        }
+    )
+
+    clock = FrozenClock(BASE_TIME)
+    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+
+    assert snapshot.relative_humidity_pct == 0.0
+    assert snapshot.wind_speed_kmh == 0.0
+    assert snapshot.wind_direction_deg == 0.0
+    assert snapshot.wind_direction_compass == "N"
+    assert snapshot.pressure_hpa == 1000.0
+    assert snapshot.precipitation_mm == 0.0
+    assert snapshot.status == "fresh"
+
+
+@pytest.mark.parametrize(
+    ("degrees", "compass", "label"),
+    [
+        (0, "N", "północny"),
+        (11.2, "N", "północny"),
+        (11.3, "NNE", "północno-północno-wschodni"),
+        (90, "E", "wschodni"),
+        (180, "S", "południowy"),
+        (250, "WSW", "zachodnio-południowo-zachodni"),
+        (270, "W", "zachodni"),
+        (348.7, "NNW", "północno-północno-zachodni"),
+        (348.8, "N", "północny"),
+        (360, "N", "północny"),
+    ],
+)
+def test_wind_direction_boundaries_map_to_compass(degrees: float, compass: str, label: str) -> None:
+    payload = synop_payload()
+    payload["kierunek_wiatru"] = degrees
+
+    clock = FrozenClock(BASE_TIME)
+    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+
+    assert snapshot.wind_direction_deg == (0.0 if degrees == 360 else degrees)
+    assert snapshot.wind_direction_compass == compass
+    assert snapshot.wind_direction_label == label
+
+
+def test_regressive_observation_immediately_marks_refresh_failed() -> None:
+    clock = FrozenClock(BASE_TIME)
+    fetch = FakeFetch(
+        synop_payload(temperature="0.6", hour="16"),
+        synop_payload(temperature="-5.0", hour="15"),
+    )
+    service = WeatherService(fetch_json=fetch, clock=clock)
+
+    first = get_current(service)
+    clock.advance(REFRESH_INTERVAL)
+    regressed = get_current(service)
+
+    assert first.status == "fresh"
+    assert regressed.status == "stale"
+    assert regressed.temperature_c == 0.6
+    assert regressed.observed_at == first.observed_at
+    assert regressed.fetched_at == first.fetched_at
+
+
+def test_equal_timestamp_correction_replaces_the_whole_observation() -> None:
+    clock = FrozenClock(BASE_TIME)
+    corrected = synop_payload(temperature="1.2", hour="16")
+    corrected["wilgotnosc_wzgledna"] = None
+    corrected["cisnienie"] = "1024.0"
+    fetch = FakeFetch(synop_payload(temperature="0.6", hour="16"), corrected)
+    service = WeatherService(fetch_json=fetch, clock=clock)
+
+    first = get_current(service)
+    clock.advance(REFRESH_INTERVAL)
+    second = get_current(service)
+
+    assert second.observed_at == first.observed_at
+    assert second.temperature_c == 1.2
+    assert second.relative_humidity_pct is None
+    assert second.pressure_hpa == 1024.0
+    assert second.fetched_at == clock.now
+    assert second.status == "fresh"
 
 
 def test_api_payload_uses_summer_offset() -> None:

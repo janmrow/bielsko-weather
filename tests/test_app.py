@@ -78,18 +78,24 @@ def test_index_and_api_use_the_same_cached_observation() -> None:
 
     assert api.status_code == 200
     assert api.headers["cache-control"] == "no-store"
-    assert api.json() == {
-        "station": {"id": "12600", "name": "Bielsko-Biała"},
-        "source": {
-            "name": "IMGW-PIB",
-            "url": "https://danepubliczne.imgw.pl/api/data/synop/id/12600",
-        },
-        "temperature_c": 0.6,
-        "observed_at": "2026-12-08T17:00:00+01:00",
-        "fetched_at": "2026-12-08T17:05:00Z",
-        "timezone": "Europe/Warsaw",
-        "status": "fresh",
+    payload = api.json()
+    assert payload["station"] == {"id": "12600", "name": "Bielsko-Biała"}
+    assert payload["source"] == {
+        "name": "IMGW-PIB",
+        "url": "https://danepubliczne.imgw.pl/api/data/synop/id/12600",
     }
+    assert payload["temperature_c"] == 0.6
+    assert payload["relative_humidity_pct"] == 93.0
+    assert payload["wind_speed_kmh"] == 10.8
+    assert payload["wind_direction_deg"] == 250.0
+    assert payload["wind_direction_compass"] == "WSW"
+    assert payload["pressure_hpa"] == 1023.2
+    assert payload["precipitation_mm"] == 0.01
+    assert payload["observed_at"] == "2026-12-08T17:00:00+01:00"
+    assert payload["fetched_at"] == "2026-12-08T17:05:00Z"
+    assert payload["timezone"] == "Europe/Warsaw"
+    assert payload["status"] == "fresh"
+    assert payload["units"]["wind_speed_kmh"] == "km/h"
     assert fetch.calls == 1
 
 

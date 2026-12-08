@@ -30,7 +30,35 @@ FUTURE_TOLERANCE = timedelta(minutes=10)
 Status = Literal["fresh", "stale", "unavailable"]
 
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_UA = "BielskoWeather/0.1"
+_UA = "BielskoWeather/0.2"
+
+_UNITS = {
+    "temperature_c": "°C",
+    "relative_humidity_pct": "%",
+    "wind_speed_kmh": "km/h",
+    "wind_direction_deg": "°",
+    "pressure_hpa": "hPa",
+    "precipitation_mm": "mm",
+}
+
+_COMPASS_POINTS = (
+    ("N", "północny"),
+    ("NNE", "północno-północno-wschodni"),
+    ("NE", "północno-wschodni"),
+    ("ENE", "wschodnio-północno-wschodni"),
+    ("E", "wschodni"),
+    ("ESE", "wschodnio-południowo-wschodni"),
+    ("SE", "południowo-wschodni"),
+    ("SSE", "południowo-południowo-wschodni"),
+    ("S", "południowy"),
+    ("SSW", "południowo-południowo-zachodni"),
+    ("SW", "południowo-zachodni"),
+    ("WSW", "zachodnio-południowo-zachodni"),
+    ("W", "zachodni"),
+    ("WNW", "zachodnio-północno-zachodni"),
+    ("NW", "północno-zachodni"),
+    ("NNW", "północno-północno-zachodni"),
+)
 
 
 @dataclass(frozen=True)
@@ -38,6 +66,25 @@ class Observation:
     temperature_c: float
     observed_at: datetime
     fetched_at: datetime
+    relative_humidity_pct: float | None = None
+    wind_speed_kmh: float | None = None
+    wind_direction_deg: float | None = None
+    pressure_hpa: float | None = None
+    precipitation_mm: float | None = None
+
+    @property
+    def wind_direction_compass(self) -> str | None:
+        if self.wind_direction_deg is None:
+            return None
+        index = int((self.wind_direction_deg + 11.25) // 22.5) % len(_COMPASS_POINTS)
+        return _COMPASS_POINTS[index][0]
+
+    @property
+    def wind_direction_label(self) -> str | None:
+        if self.wind_direction_deg is None:
+            return None
+        index = int((self.wind_direction_deg + 11.25) // 22.5) % len(_COMPASS_POINTS)
+        return _COMPASS_POINTS[index][1]
 
 
 @dataclass(frozen=True)
@@ -46,11 +93,30 @@ class WeatherSnapshot:
     observed_at: datetime | None
     fetched_at: datetime | None
     status: Status
+    relative_humidity_pct: float | None = None
+    wind_speed_kmh: float | None = None
+    wind_direction_deg: float | None = None
+    pressure_hpa: float | None = None
+    precipitation_mm: float | None = None
     station_id: str = STATION_ID
     station_name: str = STATION_NAME
     source_name: str = SOURCE_NAME
     source_url: str = SOURCE_URL
     timezone: str = "Europe/Warsaw"
+
+    @property
+    def wind_direction_compass(self) -> str | None:
+        if self.wind_direction_deg is None:
+            return None
+        index = int((self.wind_direction_deg + 11.25) // 22.5) % len(_COMPASS_POINTS)
+        return _COMPASS_POINTS[index][0]
+
+    @property
+    def wind_direction_label(self) -> str | None:
+        if self.wind_direction_deg is None:
+            return None
+        index = int((self.wind_direction_deg + 11.25) // 22.5) % len(_COMPASS_POINTS)
+        return _COMPASS_POINTS[index][1]
 
 
 def utc_now() -> datetime:
@@ -95,6 +161,37 @@ def _parse_temperature(value: Any) -> float:
     return temperature + 0.0
 
 
+def _parse_optional_measurement(
+    value: Any,
+    *,
+    minimum: float,
+    maximum: float,
+    scale: float = 1.0,
+) -> float | None:
+    """Parse one optional measurement without invalidating the observation."""
+    if value is None or isinstance(value, bool):
+        return None
+
+    if isinstance(value, int | float):
+        number = float(value)
+    elif isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            number = float(text.replace(",", "."))
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if not math.isfinite(number) or not minimum <= number <= maximum:
+        return None
+
+    scaled = number * scale
+    return scaled + 0.0
+
+
 def _parse_hour(value: Any) -> int:
     if isinstance(value, bool):
         raise ValueError("Malformed observation hour")
@@ -129,10 +226,44 @@ def _parse_observation(payload: dict[str, Any], fetched_at: datetime) -> Observa
     if observed_at > fetched_at + FUTURE_TOLERANCE:
         raise ValueError("Observation timestamp is in the future")
 
+    wind_direction = _parse_optional_measurement(
+        payload.get("kierunek_wiatru"),
+        minimum=0.0,
+        maximum=360.0,
+    )
+    if wind_direction is not None:
+        wind_direction %= 360.0
+
     return Observation(
         temperature_c=_parse_temperature(payload.get("temperatura")),
         observed_at=observed_at,
         fetched_at=fetched_at,
+        relative_humidity_pct=_parse_optional_measurement(
+            payload.get("wilgotnosc_wzgledna"),
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        # IMGW reports wind speed in m/s. The public API does not document the
+        # averaging period, so it is presented as a measurement, not a gust.
+        wind_speed_kmh=_parse_optional_measurement(
+            payload.get("predkosc_wiatru"),
+            minimum=0.0,
+            maximum=120.0,
+            scale=3.6,
+        ),
+        wind_direction_deg=wind_direction,
+        pressure_hpa=_parse_optional_measurement(
+            payload.get("cisnienie"),
+            minimum=800.0,
+            maximum=1100.0,
+        ),
+        # The accumulation period of suma_opadu is not documented by IMGW.
+        # Keep the raw millimetre value and label it neutrally in presentation.
+        precipitation_mm=_parse_optional_measurement(
+            payload.get("suma_opadu"),
+            minimum=0.0,
+            maximum=500.0,
+        ),
     )
 
 
@@ -167,24 +298,36 @@ class WeatherService:
         async with self._loop_lock():
             now = self._clock()
             if self._should_refresh(now):
-                self._last_attempt_at = now
-                try:
-                    payload = await self._fetch_json()
-                    candidate = _parse_observation(payload, self._clock())
-                except Exception:
-                    logger.warning("IMGW refresh failed; keeping cached data", exc_info=True)
-                    self._last_refresh_failed = True
-                else:
-                    if (
-                        self._observation is None
-                        or candidate.observed_at >= self._observation.observed_at
-                    ):
-                        self._observation = candidate
-                        self._last_refresh_failed = False
-                    else:
-                        logger.warning("IMGW returned an older observation; keeping cached data")
+                await self._refresh(now)
 
             return self._snapshot(self._clock())
+
+    async def refresh_if_due(self) -> WeatherSnapshot:
+        """Refresh when the shared request budget allows it, then snapshot."""
+        async with self._loop_lock():
+            now = self._clock()
+            if self._should_refresh(now):
+                await self._refresh(now)
+
+            return self._snapshot(self._clock())
+
+    async def _refresh(self, now: datetime) -> None:
+        self._last_attempt_at = now
+        try:
+            payload = await self._fetch_json()
+            candidate = _parse_observation(payload, self._clock())
+        except Exception:
+            logger.warning("IMGW refresh failed; keeping cached data", exc_info=True)
+            self._last_refresh_failed = True
+            return
+
+        if self._observation is not None and candidate.observed_at < self._observation.observed_at:
+            logger.warning("IMGW returned an older observation; keeping cached data")
+            self._last_refresh_failed = True
+            return
+
+        self._observation = candidate
+        self._last_refresh_failed = False
 
     def _should_refresh(self, now: datetime) -> bool:
         return self._last_attempt_at is None or now - self._last_attempt_at >= REFRESH_INTERVAL
@@ -202,11 +345,17 @@ class WeatherService:
         status: Status = (
             "stale" if self._last_refresh_failed or age > FRESHNESS_THRESHOLD else "fresh"
         )
+        observation = self._observation
         return WeatherSnapshot(
-            temperature_c=self._observation.temperature_c,
-            observed_at=self._observation.observed_at,
-            fetched_at=self._observation.fetched_at,
+            temperature_c=observation.temperature_c,
+            observed_at=observation.observed_at,
+            fetched_at=observation.fetched_at,
             status=status,
+            relative_humidity_pct=observation.relative_humidity_pct,
+            wind_speed_kmh=observation.wind_speed_kmh,
+            wind_direction_deg=observation.wind_direction_deg,
+            pressure_hpa=observation.pressure_hpa,
+            precipitation_mm=observation.precipitation_mm,
         )
 
 
@@ -231,8 +380,16 @@ def snapshot_to_api(snapshot: WeatherSnapshot) -> dict[str, Any]:
             "url": snapshot.source_url,
         },
         "temperature_c": snapshot.temperature_c,
+        "relative_humidity_pct": snapshot.relative_humidity_pct,
+        "wind_speed_kmh": snapshot.wind_speed_kmh,
+        "wind_direction_deg": snapshot.wind_direction_deg,
+        "wind_direction_compass": snapshot.wind_direction_compass,
+        "wind_direction_label": snapshot.wind_direction_label,
+        "pressure_hpa": snapshot.pressure_hpa,
+        "precipitation_mm": snapshot.precipitation_mm,
         "observed_at": observed_at,
         "fetched_at": fetched_at,
         "timezone": snapshot.timezone,
         "status": snapshot.status,
+        "units": _UNITS,
     }
