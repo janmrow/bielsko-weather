@@ -77,8 +77,8 @@ precipitation_mm
 def _to_epoch_us(value: datetime) -> int:
     if value.tzinfo is None:
         raise ValueError("Observation timestamps must be timezone-aware")
-    utc_value = value.astimezone(UTC)
-    return int(utc_value.timestamp()) * 1_000_000 + utc_value.microsecond
+    delta = value.astimezone(UTC) - _EPOCH
+    return delta.days * 86_400_000_000 + delta.seconds * 1_000_000 + delta.microseconds
 
 
 def _from_epoch_us(value: int) -> datetime:
@@ -168,7 +168,7 @@ class ObservationStore:
                 SELECT {_SELECT_COLUMNS}
                 FROM observations
                 WHERE station_id = ? AND observed_at_us >= ? AND observed_at_us <= ?
-                ORDER BY observed_at_us ASC
+                ORDER BY observed_at_us DESC
                 LIMIT ?
                 """,
                 (STATION_ID, _to_epoch_us(start), _to_epoch_us(end), MAX_HISTORY_ROWS),
@@ -177,7 +177,7 @@ class ObservationStore:
             connection.close()
 
         observations: list[Observation] = []
-        for row in rows:
+        for row in reversed(rows):
             observation = self._row_to_observation(row)
             if observation is not None:
                 observations.append(observation)

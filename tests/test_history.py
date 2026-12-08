@@ -125,6 +125,7 @@ def test_history_api_includes_source_units_and_coverage() -> None:
     assert first["relative_humidity_pct"] == 93.0
     assert first["wind_speed_kmh"] == 10.8
     assert first["wind_direction_compass"] == "WSW"
+    assert first["wind_direction_label"] == "zachodnio-południowo-zachodni"
     assert first["pressure_hpa"] == 1023.2
     assert first["precipitation_mm"] == 0.01
     assert first["fetched_at"] == "2026-12-07T18:05:00Z"

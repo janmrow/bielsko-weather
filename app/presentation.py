@@ -152,10 +152,7 @@ def build_history_view(window: HistoryWindow, metric_key: str) -> dict[str, Any]
             "po rozpoczęciu działania aplikacji."
         )
     elif coverage.status == "complete":
-        coverage_label = (
-            f"Pełne pokrycie ostatnich 24 godzin: {coverage.observed_observations} "
-            f"z {coverage.expected_observations} pomiarów."
-        )
+        coverage_label = "Pełne pokrycie ostatnich 24 godzin."
     else:
         coverage_label = (
             f"Pokrycie: {coverage.observed_observations} z ok. "
@@ -169,6 +166,18 @@ def build_history_view(window: HistoryWindow, metric_key: str) -> dict[str, Any]
         coverage_notes.append("Brakuje pomiarów na początku okna.")
     if coverage.missing_at_end and coverage.status != "empty":
         coverage_notes.append("Ostatni pomiar jest starszy niż koniec okna.")
+
+    if not window.observations:
+        empty_title = coverage_label
+        empty_hint = (
+            "Zbieranie odbywa się automatycznie co około 10 minut, także bez odwiedzin strony."
+        )
+    elif not chart.has_data:
+        empty_title = "Brak poprawnych pomiarów dla wybranej metryki w tym oknie."
+        empty_hint = "Inne metryki mogą być dostępne. Brakujące wartości nie są zastępowane zerem."
+    else:
+        empty_title = None
+        empty_hint = None
 
     records = [
         {
@@ -205,6 +214,8 @@ def build_history_view(window: HistoryWindow, metric_key: str) -> dict[str, Any]
         "coverage_status": coverage.status,
         "coverage_label": coverage_label,
         "coverage_notes": coverage_notes,
+        "empty_title": empty_title,
+        "empty_hint": empty_hint,
         "window_label": (
             f"{format_datetime_local(window.start)} – {format_datetime_local(window.end)}"
         ),

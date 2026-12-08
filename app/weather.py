@@ -369,13 +369,23 @@ class WeatherService:
             self._last_refresh_failed = True
             return
 
-        if self._observation is not None and candidate.observed_at < self._observation.observed_at:
-            logger.warning("IMGW returned an older observation; keeping cached data")
-            self._last_refresh_failed = True
-            # A valid older observation may still fill a history gap, but it
-            # must never replace the current snapshot.
-            await self._persist(candidate)
-            return
+        if self._observation is not None:
+            if candidate.observed_at < self._observation.observed_at:
+                logger.warning("IMGW returned an older observation; keeping cached data")
+                self._last_refresh_failed = True
+                # A valid older observation may still fill a history gap, but it
+                # must never replace the current snapshot.
+                await self._persist(candidate)
+                return
+            if (
+                candidate.observed_at == self._observation.observed_at
+                and candidate.fetched_at < self._observation.fetched_at
+            ):
+                logger.warning(
+                    "IMGW returned an older retrieval for an existing observation; "
+                    "keeping the newer cached record"
+                )
+                return
 
         self._observation = candidate
         self._last_refresh_failed = False

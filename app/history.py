@@ -126,6 +126,7 @@ def _observation_to_api(observation: Observation) -> dict[str, Any]:
         "wind_speed_kmh": observation.wind_speed_kmh,
         "wind_direction_deg": observation.wind_direction_deg,
         "wind_direction_compass": observation.wind_direction_compass,
+        "wind_direction_label": observation.wind_direction_label,
         "pressure_hpa": observation.pressure_hpa,
         "precipitation_mm": observation.precipitation_mm,
         "fetched_at": _utc_iso(observation.fetched_at),
