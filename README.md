@@ -6,7 +6,7 @@ Darmowy, polskojęzyczny panel pogodowy dla Bielska-Białej. Ten pierwszy wycine
 
 - `GET /` — jeden responsywny kafelek z temperaturą, stacją, czasem pomiaru w Europe/Warsaw i uczciwym stanem danych.
 - `GET /api/weather/current` — te same znormalizowane dane w JSON (temperatura w °C, stacja, źródło, czas pomiaru, czas pobrania, status).
-- Statusy: `fresh` (pomiar nie starszy niż 90 minut), `stale` (ostatni poprawny pomiar po nieudanym odświeżeniu, po odpowiedzi zawierającej tylko starszy pomiar albo starszy niż 90 minut) i `unavailable` (brak poprawnego pomiaru).
+- Statusy: `fresh` (pomiar nie starszy niż 90 minut), `stale` (ostatni poprawny pomiar po nieudanym odświeżeniu — również gdy późniejsze odpowiedzi zawierają już tylko starszy pomiar — albo gdy pomiar jest starszy niż 90 minut) i `unavailable` (brak poprawnego pomiaru).
 - Współdzielony cache w pamięci jednego procesu: odświeżenie najwyżej raz na 10 minut, także po błędzie; równoległe żądania nie wywołują wielu pobrań. Ostatni poprawny pomiar jest zachowywany i oznaczany jako `stale`; nie ma górnego limitu retencji.
 - Brak kont, reklam, śledzenia i JavaScriptu; przeglądarka nie łączy się bezpośrednio z IMGW.
 
