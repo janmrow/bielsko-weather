@@ -275,3 +275,23 @@ def test_health_endpoints_do_not_contact_providers(tmp_path: Path) -> None:
             assert calls == before
 
     asyncio.run(scenario())
+
+
+def test_dynamic_error_responses_are_not_cached(tmp_path: Path) -> None:
+    app = make_app(tmp_path)
+
+    async def scenario() -> tuple[httpx.Response, httpx.Response, httpx.Response]:
+        return (
+            await get(app, "/api/air-quality/history?pollutant=bogus"),
+            await get(app, "/does-not-exist"),
+            await post(app, "/"),
+        )
+
+    invalid, missing, method = asyncio.run(scenario())
+
+    assert invalid.status_code == 400
+    assert missing.status_code == 404
+    assert method.status_code == 405
+    assert invalid.headers["cache-control"] == "no-store"
+    assert missing.headers["cache-control"] == "no-store"
+    assert method.headers["cache-control"] == "no-store"

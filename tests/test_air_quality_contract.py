@@ -351,3 +351,16 @@ def test_future_index_timestamp_is_rejected() -> None:
     payload["AqIndex"]["Data wykonania obliczeń indeksu"] = "2026-12-08 22:00:00"
     with pytest.raises(ValueError):
         parse_index_payload(payload, STATIONS[0], retrieved_at=BASE_TIME)
+
+
+def test_transient_http_404_is_not_classified_as_permanently_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.http import UpstreamError
+
+    async def fake_fetch(url: str, **kwargs: Any) -> Any:
+        raise UpstreamError("not found", status_code=404)
+
+    monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
+    with pytest.raises(UpstreamError):
+        asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
