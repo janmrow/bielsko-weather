@@ -20,12 +20,17 @@ BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
 class FrozenClock:
     def __init__(self, now: datetime) -> None:
         self.now = now
+        self.monotonic_value = 0.0
 
     def __call__(self) -> datetime:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.monotonic_value
+
     def advance(self, delta: timedelta) -> None:
         self.now += delta
+        self.monotonic_value += delta.total_seconds()
 
 
 class FakeFetch:
@@ -69,7 +74,7 @@ def get_current(service: WeatherService) -> Any:
 def test_valid_observation_is_fresh() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload())
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
 
     assert snapshot.temperature_c == 0.6
     assert snapshot.observed_at == datetime(2026, 12, 8, 16, tzinfo=UTC)
@@ -82,7 +87,7 @@ def test_valid_observation_is_fresh() -> None:
 def test_zero_temperature_is_valid(temperature: Any) -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(temperature=temperature))
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
 
     assert snapshot.temperature_c == 0.0
     assert snapshot.status == "fresh"
@@ -95,7 +100,7 @@ def test_zero_temperature_is_valid(temperature: Any) -> None:
 def test_invalid_temperature_never_becomes_zero(temperature: Any) -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(temperature=temperature))
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
 
     assert snapshot.temperature_c is None
     assert snapshot.observed_at is None
@@ -119,7 +124,7 @@ def test_invalid_temperature_never_becomes_zero(temperature: Any) -> None:
 def test_malformed_timestamps_are_unavailable(payload: dict[str, Any]) -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(payload)
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
 
     assert snapshot.status == "unavailable"
     assert snapshot.observed_at is None
@@ -129,7 +134,9 @@ def test_wrong_station_and_unexpected_shape_are_unavailable() -> None:
     for payload in (synop_payload(station_id="12345"), []):
         clock = FrozenClock(BASE_TIME)
         fetch = FakeFetch(payload)
-        snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+        snapshot = get_current(
+            WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
+        )
 
         assert snapshot.status == "unavailable"
         assert snapshot.temperature_c is None
@@ -138,7 +145,7 @@ def test_wrong_station_and_unexpected_shape_are_unavailable() -> None:
 def test_future_observation_is_rejected() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(hour="18"))
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
 
     assert snapshot.status == "unavailable"
 
@@ -146,7 +153,7 @@ def test_future_observation_is_rejected() -> None:
 def test_api_payload_converts_observation_to_warsaw_time() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(hour="16"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
     snapshot = get_current(service)
     payload = snapshot_to_api(snapshot)
 
@@ -182,7 +189,7 @@ def test_api_payload_converts_observation_to_warsaw_time() -> None:
 def test_optional_measurements_are_normalized() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload())
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
 
     assert snapshot.relative_humidity_pct == 93.0
     assert snapshot.wind_speed_kmh == 10.8
@@ -205,7 +212,9 @@ def test_missing_optional_measurements_do_not_invalidate_temperature() -> None:
         payload.pop(field)
 
     clock = FrozenClock(BASE_TIME)
-    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+    snapshot = get_current(
+        WeatherService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    )
 
     assert snapshot.temperature_c == 0.6
     assert snapshot.status == "fresh"
@@ -241,7 +250,9 @@ def test_invalid_optional_measurement_is_null_but_temperature_remains(
     payload[field] = value
 
     clock = FrozenClock(BASE_TIME)
-    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+    snapshot = get_current(
+        WeatherService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    )
 
     assert snapshot.temperature_c == 0.6
     assert snapshot.status == "fresh"
@@ -271,7 +282,9 @@ def test_zero_optional_measurements_are_preserved() -> None:
     )
 
     clock = FrozenClock(BASE_TIME)
-    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+    snapshot = get_current(
+        WeatherService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    )
 
     assert snapshot.relative_humidity_pct == 0.0
     assert snapshot.wind_speed_kmh == 0.0
@@ -302,7 +315,9 @@ def test_wind_direction_boundaries_map_to_compass(degrees: float, compass: str, 
     payload["kierunek_wiatru"] = degrees
 
     clock = FrozenClock(BASE_TIME)
-    snapshot = get_current(WeatherService(fetch_json=FakeFetch(payload), clock=clock))
+    snapshot = get_current(
+        WeatherService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    )
 
     assert snapshot.wind_direction_deg == (0.0 if degrees == 360 else degrees)
     assert snapshot.wind_direction_compass == compass
@@ -315,7 +330,7 @@ def test_regressive_observation_immediately_marks_refresh_failed() -> None:
         synop_payload(temperature="0.6", hour="16"),
         synop_payload(temperature="-5.0", hour="15"),
     )
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = get_current(service)
     clock.advance(REFRESH_INTERVAL)
@@ -334,7 +349,7 @@ def test_equal_timestamp_correction_replaces_the_whole_observation() -> None:
     corrected["wilgotnosc_wzgledna"] = None
     corrected["cisnienie"] = "1024.0"
     fetch = FakeFetch(synop_payload(temperature="0.6", hour="16"), corrected)
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = get_current(service)
     clock.advance(REFRESH_INTERVAL)
@@ -351,7 +366,7 @@ def test_equal_timestamp_correction_replaces_the_whole_observation() -> None:
 def test_api_payload_uses_summer_offset() -> None:
     clock = FrozenClock(datetime(2026, 7, 1, 13, 0, tzinfo=UTC))
     fetch = FakeFetch(synop_payload(date="2026-07-01", hour="12", temperature="21.4"))
-    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock))
+    snapshot = get_current(WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic))
     payload = snapshot_to_api(snapshot)
 
     assert payload["observed_at"] == "2026-07-01T14:00:00+02:00"
@@ -362,7 +377,7 @@ def test_api_payload_uses_summer_offset() -> None:
 def test_failure_without_cache_is_unavailable_and_throttled() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(RuntimeError("network down"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = get_current(service)
     assert first.status == "unavailable"
@@ -378,7 +393,7 @@ def test_failure_without_cache_is_unavailable_and_throttled() -> None:
 def test_failure_with_cache_retains_value_and_marks_stale() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(), RuntimeError("network down"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     fresh = get_current(service)
     clock.advance(REFRESH_INTERVAL)
@@ -398,7 +413,7 @@ def test_retry_after_failure_uses_new_observation() -> None:
         RuntimeError("network down"),
         synop_payload(temperature="-3.2", hour="17"),
     )
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     assert get_current(service).status == "unavailable"
 
@@ -414,7 +429,7 @@ def test_retry_after_failure_uses_new_observation() -> None:
 def test_refresh_is_throttled_for_ten_minutes() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(), synop_payload(temperature="1.2", hour="17"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = get_current(service)
     clock.advance(REFRESH_INTERVAL - timedelta(seconds=1))
@@ -437,7 +452,7 @@ def test_older_observation_never_replaces_newer() -> None:
         synop_payload(temperature="-5.0", hour="15"),
         synop_payload(temperature="1.2", hour="17"),
     )
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = get_current(service)
     clock.advance(REFRESH_INTERVAL)
@@ -459,7 +474,7 @@ def test_older_observation_never_replaces_newer() -> None:
 def test_freshness_threshold_is_independent_of_refresh_ttl() -> None:
     clock = FrozenClock(datetime(2026, 12, 8, 17, 30, tzinfo=UTC))
     fetch = FakeFetch(synop_payload(hour="16"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     at_threshold = get_current(service)
     assert at_threshold.status == "fresh"
@@ -487,7 +502,7 @@ def test_concurrent_calls_share_one_refresh() -> None:
             await release.wait()
             return synop_payload()
 
-        service = WeatherService(fetch_json=fetch, clock=clock)
+        service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
         tasks = [asyncio.create_task(service.get_current()) for _ in range(8)]
         await started.wait()
         release.set()
@@ -503,17 +518,21 @@ def test_concurrent_calls_share_one_refresh() -> None:
 
 def test_observation_is_restored_after_restart(tmp_path) -> None:
     path = tmp_path / "weather.sqlite3"
+    first_clock = FrozenClock(BASE_TIME)
     first = WeatherService(
         store=ObservationStore(path),
         fetch_json=FakeFetch(synop_payload()),
-        clock=FrozenClock(BASE_TIME),
+        clock=first_clock,
+        monotonic=first_clock.monotonic,
     )
     asyncio.run(first.get_current())
 
+    restart_clock = FrozenClock(BASE_TIME + timedelta(minutes=1))
     restarted = WeatherService(
         store=ObservationStore(path),
         fetch_json=FakeFetch(RuntimeError("network down")),
-        clock=FrozenClock(BASE_TIME + timedelta(minutes=1)),
+        clock=restart_clock,
+        monotonic=restart_clock.monotonic,
     )
     snapshot = asyncio.run(restarted.get_current())
 
@@ -525,17 +544,21 @@ def test_observation_is_restored_after_restart(tmp_path) -> None:
 
 def test_restored_latest_is_not_replaced_by_an_older_upstream_response(tmp_path) -> None:
     path = tmp_path / "weather.sqlite3"
+    first_clock = FrozenClock(BASE_TIME)
     first = WeatherService(
         store=ObservationStore(path),
         fetch_json=FakeFetch(synop_payload(temperature="5.0", hour="16")),
-        clock=FrozenClock(BASE_TIME),
+        clock=first_clock,
+        monotonic=first_clock.monotonic,
     )
     asyncio.run(first.get_current())
 
+    restart_clock = FrozenClock(BASE_TIME + timedelta(minutes=1))
     restarted = WeatherService(
         store=ObservationStore(path),
         fetch_json=FakeFetch(synop_payload(temperature="-5.0", hour="15")),
-        clock=FrozenClock(BASE_TIME + timedelta(minutes=1)),
+        clock=restart_clock,
+        monotonic=restart_clock.monotonic,
     )
     snapshot = asyncio.run(restarted.get_current())
 
@@ -552,7 +575,7 @@ def test_regressive_observation_is_archived_without_replacing_current(tmp_path) 
         synop_payload(temperature="5.0", hour="16"),
         synop_payload(temperature="-5.0", hour="15"),
     )
-    service = WeatherService(store=store, fetch_json=fetch, clock=clock)
+    service = WeatherService(store=store, fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     current = get_current(service)
     clock.advance(REFRESH_INTERVAL)
@@ -588,6 +611,7 @@ def test_persistence_failure_keeps_the_observation_in_memory(caplog) -> None:
         store=FailingStore(),
         fetch_json=FakeFetch(synop_payload()),
         clock=clock,
+        monotonic=clock.monotonic,
     )
 
     snapshot = get_current(service)
@@ -604,6 +628,7 @@ def test_repeated_collection_does_not_duplicate_history(tmp_path) -> None:
         store=store,
         fetch_json=FakeFetch(synop_payload(), synop_payload(temperature="0.7")),
         clock=clock,
+        monotonic=clock.monotonic,
     )
 
     get_current(service)
@@ -631,7 +656,7 @@ def test_missing_optional_fields_serialize_as_null(tmp_path) -> None:
         payload.pop(field)
 
     clock = FrozenClock(BASE_TIME)
-    service = WeatherService(fetch_json=FakeFetch(payload), clock=clock)
+    service = WeatherService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
     api = snapshot_to_api(get_current(service))
 
     assert api["temperature_c"] == 0.6
@@ -641,3 +666,91 @@ def test_missing_optional_fields_serialize_as_null(tmp_path) -> None:
     assert api["wind_direction_compass"] is None
     assert api["pressure_hpa"] is None
     assert api["precipitation_mm"] is None
+
+
+def test_storage_failure_is_reported_and_recovery_resumes_persistence(tmp_path) -> None:
+    from app.storage import ObservationStore
+
+    class FlakyStore:
+        def __init__(self) -> None:
+            self.inner = ObservationStore(tmp_path / "weather.sqlite3")
+            self.fail_save = True
+
+        def initialize(self) -> None:
+            self.inner.initialize()
+
+        def latest(self):
+            return self.inner.latest()
+
+        def save(self, observation) -> None:
+            if self.fail_save:
+                raise RuntimeError("disk temporarily unavailable")
+            self.inner.save(observation)
+
+        def history(self, start, end):
+            return self.inner.history(start, end)
+
+    clock = FrozenClock(BASE_TIME)
+    payloads = [synop_payload(), synop_payload(temperature="1.2", hour="17")]
+    store = FlakyStore()
+    service = WeatherService(
+        store=store,
+        fetch_json=FakeFetch(*payloads),
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
+
+    first = asyncio.run(service.get_current())
+    assert first.temperature_c == 0.6
+    assert first.status == "fresh"
+    assert service.health()["storage"] == "unavailable"
+
+    store.fail_save = False
+    clock.advance(REFRESH_INTERVAL)
+    second = asyncio.run(service.get_current())
+
+    assert second.temperature_c == 1.2
+    assert service.health()["storage"] == "ok"
+    history = store.history(BASE_TIME - timedelta(hours=1), clock.now)
+    assert [item.temperature_c for item in history] == [1.2]
+
+
+def test_history_read_failure_and_recovery_are_distinguishable(tmp_path) -> None:
+    from app.storage import ObservationStore
+
+    class FlakyStore:
+        def __init__(self) -> None:
+            self.inner = ObservationStore(tmp_path / "weather.sqlite3")
+            self.fail_history = True
+
+        def initialize(self) -> None:
+            self.inner.initialize()
+
+        def latest(self):
+            return self.inner.latest()
+
+        def save(self, observation) -> None:
+            self.inner.save(observation)
+
+        def history(self, start, end):
+            if self.fail_history:
+                raise RuntimeError("read failed")
+            return self.inner.history(start, end)
+
+    store = FlakyStore()
+    service = WeatherService(
+        store=store,
+        fetch_json=FakeFetch(synop_payload()),
+        clock=FrozenClock(BASE_TIME),
+        monotonic=FrozenClock(BASE_TIME).monotonic,
+    )
+    asyncio.run(service.refresh())
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(service.read_history(BASE_TIME - timedelta(hours=2), BASE_TIME))
+    assert service.health()["storage"] == "unavailable"
+
+    store.fail_history = False
+    observations = asyncio.run(service.read_history(BASE_TIME - timedelta(hours=2), BASE_TIME))
+    assert service.health()["storage"] == "ok"
+    assert observations

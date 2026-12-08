@@ -26,12 +26,17 @@ BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
 class FrozenClock:
     def __init__(self, now: datetime) -> None:
         self.now = now
+        self.monotonic_value = 0.0
 
     def __call__(self) -> datetime:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.monotonic_value
+
     def advance(self, delta: timedelta) -> None:
         self.now += delta
+        self.monotonic_value += delta.total_seconds()
 
 
 class FakeFetch:
@@ -63,115 +68,57 @@ def synop_payload(
 
 
 def offline_forecast(clock: FrozenClock) -> ForecastService:
-    return ForecastService(fetch_json=FakeFetch(RuntimeError("forecast offline")), clock=clock)
+    return ForecastService(
+        fetch_json=FakeFetch(RuntimeError("forecast offline")),
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
+
+
+async def warm(app: Any) -> None:
+    for name in ("weather", "forecast"):
+        service = getattr(app.state, name, None)
+        refresh = getattr(service, "refresh", None)
+        if refresh is not None:
+            await refresh()
 
 
 async def fetch_page(app: Any, path: str) -> httpx.Response:
+    await warm(app)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.get(path)
 
 
-def test_fetch_uses_fixed_endpoint_with_bounded_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fetch_uses_fixed_endpoint_with_bounded_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded: dict[str, Any] = {}
 
-    class FakeResponse:
-        content = b"{}"
-        status_code = 200
+    async def fake_fetch(url: str, **kwargs: Any) -> dict[str, Any]:
+        recorded["url"] = url
+        recorded.update(kwargs)
+        return {"id_stacji": "12600"}
 
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return {"id_stacji": "12600"}
-
-    class FakeClient:
-        def __init__(self, **kwargs: Any) -> None:
-            recorded["client_kwargs"] = kwargs
-
-        async def __aenter__(self) -> FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-        async def get(self, url: str) -> FakeResponse:
-            recorded["url"] = url
-            return FakeResponse()
-
-    monkeypatch.setattr(weather.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(weather, "fetch_json", fake_fetch)
     asyncio.run(weather.fetch_imgw_synop())
 
     assert recorded["url"] == SOURCE_URL
     assert "?" not in recorded["url"]
-    assert recorded["client_kwargs"]["follow_redirects"] is False
-
-    timeout = recorded["client_kwargs"]["timeout"]
-    assert timeout is not None
-    for part in (timeout.connect, timeout.read, timeout.write, timeout.pool):
-        assert part is not None
-        assert 0 < part <= 10
-
-
-def test_oversized_upstream_response_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeResponse:
-        content = b"x" * (MAX_RESPONSE_BYTES + 1)
-        status_code = 200
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return {}
-
-    class FakeClient:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        async def __aenter__(self) -> FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-        async def get(self, url: str) -> FakeResponse:
-            return FakeResponse()
-
-    monkeypatch.setattr(weather.httpx, "AsyncClient", FakeClient)
-
-    with pytest.raises(ValueError):
-        asyncio.run(weather.fetch_imgw_synop())
+    assert recorded["max_bytes"] == MAX_RESPONSE_BYTES
+    assert 0 < recorded["timeout_seconds"] <= 10
+    assert recorded["total_timeout_seconds"] >= recorded["timeout_seconds"]
 
 
 def test_oversized_response_leaves_the_service_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FakeResponse:
-        content = b"x" * (MAX_RESPONSE_BYTES + 1)
-        status_code = 200
+    from app.http import UpstreamResponseTooLarge
 
-        def raise_for_status(self) -> None:
-            return None
+    async def oversized(url: str, **kwargs: Any) -> dict[str, Any]:
+        raise UpstreamResponseTooLarge("too large")
 
-        def json(self) -> dict[str, Any]:
-            return {}
-
-    class FakeClient:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        async def __aenter__(self) -> FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-        async def get(self, url: str) -> FakeResponse:
-            return FakeResponse()
-
-    monkeypatch.setattr(weather.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(weather, "fetch_json", oversized)
     clock = FrozenClock(BASE_TIME)
-    service = WeatherService(clock=clock)
+    service = WeatherService(clock=clock, monotonic=clock.monotonic)
 
     snapshot = asyncio.run(service.get_current())
 
@@ -179,12 +126,16 @@ def test_oversized_response_leaves_the_service_unavailable(
     assert snapshot.temperature_c is None
 
 
-def test_both_routes_share_one_upstream_fetch_under_concurrency() -> None:
+def test_both_routes_read_one_cache_without_refreshing_under_concurrency() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload())
-    app = create_app(WeatherService(fetch_json=fetch, clock=clock), offline_forecast(clock))
+    app = create_app(
+        WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic),
+        offline_forecast(clock),
+    )
 
     async def scenario() -> tuple[httpx.Response, httpx.Response]:
+        await warm(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             return await asyncio.gather(client.get("/"), client.get("/api/weather/current"))
@@ -195,6 +146,28 @@ def test_both_routes_share_one_upstream_fetch_under_concurrency() -> None:
     assert "0,6°C" in page.text
     assert api.json()["temperature_c"] == 0.6
     assert api.json()["status"] == "fresh"
+
+
+def test_read_handlers_never_trigger_upstream_refresh() -> None:
+    clock = FrozenClock(BASE_TIME)
+    fetch = FakeFetch(synop_payload())
+    app = create_app(
+        WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic),
+        offline_forecast(clock),
+    )
+
+    async def scenario() -> tuple[httpx.Response, httpx.Response]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            first = await client.get("/api/weather/current")
+            second = await client.get("/")
+            return first, second
+
+    first, second = asyncio.run(scenario())
+
+    assert fetch.calls == 0
+    assert first.json()["status"] == "unavailable"
+    assert "Niedostępne" in second.text
 
 
 @pytest.mark.parametrize(
@@ -225,7 +198,10 @@ def test_page_renders_warsaw_time_with_dst_offset(
 ) -> None:
     clock = FrozenClock(now)
     fetch = FakeFetch(synop_payload(date=date, hour=hour))
-    app = create_app(WeatherService(fetch_json=fetch, clock=clock), offline_forecast(clock))
+    app = create_app(
+        WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic),
+        offline_forecast(clock),
+    )
 
     page = asyncio.run(fetch_page(app, "/"))
 
@@ -240,6 +216,7 @@ def test_api_timestamps_are_timezone_aware(tmp_path) -> None:
             store=ObservationStore(tmp_path / "winter.sqlite3"),
             fetch_json=FakeFetch(synop_payload(hour="16")),
             clock=winter,
+            monotonic=winter.monotonic,
         ).get_current()
     )
     winter_api = weather.snapshot_to_api(payload)
@@ -249,6 +226,7 @@ def test_api_timestamps_are_timezone_aware(tmp_path) -> None:
             store=ObservationStore(tmp_path / "summer.sqlite3"),
             fetch_json=FakeFetch(synop_payload(date="2026-07-01", hour="12")),
             clock=summer,
+            monotonic=summer.monotonic,
         ).get_current()
     )
     summer_api = weather.snapshot_to_api(payload)
@@ -273,7 +251,7 @@ def test_failure_then_older_success_keeps_the_newer_observation() -> None:
         RuntimeError("network down"),
         synop_payload(temperature="-5.0", hour="15"),
     )
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_current())
     clock.advance(REFRESH_INTERVAL)
@@ -294,7 +272,7 @@ def test_failure_then_older_success_keeps_the_newer_observation() -> None:
 def test_refresh_after_failure_waits_the_full_interval() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(RuntimeError("network down"), synop_payload())
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     assert asyncio.run(service.get_current()).status == "unavailable"
 
@@ -310,7 +288,7 @@ def test_refresh_after_failure_waits_the_full_interval() -> None:
 def test_stale_when_observation_ages_past_the_threshold() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(hour="16"), synop_payload(hour="16"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     assert asyncio.run(service.get_current()).status == "fresh"
 
@@ -327,7 +305,7 @@ def test_equal_timestamp_refresh_is_accepted() -> None:
     fetch = FakeFetch(
         synop_payload(temperature="0.6", hour="16"), synop_payload(temperature="1.2", hour="16")
     )
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_current())
     clock.advance(REFRESH_INTERVAL)
@@ -341,7 +319,9 @@ def test_equal_timestamp_refresh_is_accepted() -> None:
 def test_page_has_no_client_side_javascript_or_external_assets() -> None:
     clock = FrozenClock(BASE_TIME)
     app = create_app(
-        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        WeatherService(
+            fetch_json=FakeFetch(synop_payload()), clock=clock, monotonic=clock.monotonic
+        ),
         offline_forecast(clock),
     )
 
@@ -354,6 +334,7 @@ def test_page_has_no_client_side_javascript_or_external_assets() -> None:
         href
         for href in re.findall(r'href="(https?://[^"]+)"', page.text)
         if not href.startswith("http://testserver/")
+        and not href.startswith("https://powietrze.gios.gov.pl/")
         and href
         not in {
             "https://danepubliczne.imgw.pl/",
@@ -369,7 +350,9 @@ def test_page_has_no_client_side_javascript_or_external_assets() -> None:
 def test_routes_serve_expected_content_types() -> None:
     clock = FrozenClock(BASE_TIME)
     app = create_app(
-        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        WeatherService(
+            fetch_json=FakeFetch(synop_payload()), clock=clock, monotonic=clock.monotonic
+        ),
         offline_forecast(clock),
     )
 
@@ -388,7 +371,7 @@ def test_service_can_be_reused_from_another_event_loop() -> None:
         await asyncio.sleep(0)
         return synop_payload()
 
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     async def contend() -> None:
         await asyncio.gather(service.get_current(), service.get_current())

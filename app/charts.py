@@ -138,6 +138,48 @@ class TrendChart:
     aria_description: str
 
 
+@dataclass(frozen=True)
+class ComparisonInput:
+    key: str
+    label: str
+    values: tuple[tuple[datetime, float | None], ...]
+    line_style: str = "solid"
+    marker: str = "circle"
+
+
+@dataclass(frozen=True)
+class ComparisonSeries:
+    key: str
+    label: str
+    line_style: str
+    marker: str
+    segments: tuple[ChartSegment, ...]
+    dots: tuple[ChartPoint, ...]
+    min_value: float | None
+    max_value: float | None
+    min_label: str
+    max_label: str
+    observation_count: int
+    gap_count: int
+    missing_count: int
+
+
+@dataclass(frozen=True)
+class ComparisonChart:
+    has_data: bool
+    width: int
+    height: int
+    left: int
+    right: int
+    top: int
+    bottom: int
+    unit: str
+    y_ticks: tuple[ChartTick, ...]
+    x_ticks: tuple[ChartTick, ...]
+    series: tuple[ComparisonSeries, ...]
+    aria_description: str
+
+
 def metric_spec(metric_key: str) -> MetricSpec:
     return HISTORY_METRICS.get(metric_key, HISTORY_METRICS[DEFAULT_METRIC])
 
@@ -452,5 +494,147 @@ def build_hourly_trend(hourly: tuple[HourlyForecast, ...]) -> TrendChart:
         dots=tuple(dots),
         min_label=min_label,
         max_label=max_label,
+        aria_description=aria_description,
+    )
+
+
+def build_comparison_chart(
+    inputs: tuple[ComparisonInput, ...],
+    start: datetime,
+    end: datetime,
+    *,
+    unit: str,
+    label: str,
+    decimals: int = 1,
+) -> ComparisonChart:
+    """Build one bounded, gap-aware chart with a shared scale across stations."""
+    all_values = [value for item in inputs for _, value in item.values if value is not None]
+    has_data = bool(all_values)
+    if not has_data:
+        return ComparisonChart(
+            has_data=False,
+            width=CHART_WIDTH,
+            height=CHART_HEIGHT,
+            left=CHART_LEFT,
+            right=CHART_RIGHT,
+            top=CHART_TOP,
+            bottom=CHART_BOTTOM,
+            unit=unit,
+            y_ticks=(),
+            x_ticks=(),
+            series=(),
+            aria_description=(
+                f"Brak zapisanych pomiarów {label.lower()} dla wybranych stacji "
+                "w ostatnich 24 godzinach."
+            ),
+        )
+
+    minimum = min(all_values)
+    maximum = max(all_values)
+    padding = max((maximum - minimum) * 0.16, 1.0)
+    lower = max(0.0, minimum - padding)
+    upper = maximum + padding
+    if upper <= lower:
+        upper = lower + 1.0
+
+    series_items: list[ComparisonSeries] = []
+    for item in inputs:
+        points: list[ChartPoint] = []
+        previous_time: datetime | None = None
+        break_next = False
+        gap_count = 0
+        missing_count = 0
+        valid_values: list[float] = []
+        for observed_at, value in item.values:
+            if value is None:
+                missing_count += 1
+                previous_time = None
+                break_next = True
+                continue
+            timestamp_gap = (
+                previous_time is not None and (observed_at - previous_time) > GAP_THRESHOLD
+            )
+            if timestamp_gap:
+                gap_count += 1
+            valid_values.append(value)
+            points.append(
+                ChartPoint(
+                    x=_x_for(observed_at, start, end),
+                    y=_y_for(value, lower, upper),
+                    observed_at=observed_at,
+                    value=value,
+                    break_before=break_next or timestamp_gap,
+                )
+            )
+            break_next = False
+            previous_time = observed_at
+
+        segments, dots = _segments(points)
+        series_items.append(
+            ComparisonSeries(
+                key=item.key,
+                label=item.label,
+                line_style=item.line_style,
+                marker=item.marker,
+                segments=segments,
+                dots=dots,
+                min_value=min(valid_values) if valid_values else None,
+                max_value=max(valid_values) if valid_values else None,
+                min_label=(
+                    format_measurement(min(valid_values), unit, decimals=decimals)
+                    if valid_values
+                    else "—"
+                ),
+                max_label=(
+                    format_measurement(max(valid_values), unit, decimals=decimals)
+                    if valid_values
+                    else "—"
+                ),
+                observation_count=len(valid_values),
+                gap_count=gap_count,
+                missing_count=missing_count,
+            )
+        )
+
+    y_ticks = tuple(
+        ChartTick(
+            position=CHART_TOP + PLOT_HEIGHT * (1.0 - index / 4.0),
+            label=format_number(lower + (upper - lower) * index / 4.0, decimals),
+        )
+        for index in range(5)
+    )
+    x_ticks: list[ChartTick] = []
+    for index in range(4):
+        position = CHART_LEFT + PLOT_WIDTH * index / 3.0
+        tick_time = start + (end - start) * (index / 3.0)
+        anchor = "start" if index == 0 else "end" if index == 3 else "middle"
+        x_ticks.append(
+            ChartTick(
+                position=position,
+                label=tick_time.astimezone(WARSAW_TZ).strftime("%H:%M"),
+                anchor=anchor,
+            )
+        )
+
+    station_summary = "; ".join(
+        f"{item.label}: {item.observation_count} pomiarów, od {item.min_label} do {item.max_label}"
+        for item in series_items
+    )
+    aria_description = (
+        f"Wykres porównawczy {label.lower()} od {format_datetime_local(start)} "
+        f"do {format_datetime_local(end)}. Wspólna skala. {station_summary}."
+    )
+    return ComparisonChart(
+        has_data=True,
+        width=CHART_WIDTH,
+        height=CHART_HEIGHT,
+        left=CHART_LEFT,
+        right=CHART_RIGHT,
+        top=CHART_TOP,
+        bottom=CHART_BOTTOM,
+        unit=unit,
+        y_ticks=y_ticks,
+        x_ticks=tuple(x_ticks),
+        series=tuple(series_items),
         aria_description=aria_description,
     )

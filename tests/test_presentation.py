@@ -290,7 +290,7 @@ def test_forecast_view_stale_and_unavailable_states() -> None:
     assert stale["is_stale"] is True
 
     assert unavailable["status_label"] == "Prognoza niedostępna"
-    assert unavailable["detail"] == "Nie udało się pobrać prognozy modelowej."
+    assert "nie zawiera już użytecznych przyszłych danych" in unavailable["detail"]
     assert unavailable["has_hourly"] is False
     assert unavailable["has_daily"] is False
 
@@ -353,17 +353,73 @@ def test_sun_view_is_honest_when_unavailable() -> None:
 
 
 def test_dashboard_context_carries_attribution_and_metric() -> None:
+    from app.air_quality import AirQualityHistory, AirQualitySnapshot
+
     context = build_dashboard_context(
         weather=weather_snapshot(),
         history=build_history_window([observation(START + timedelta(hours=1))], START, END),
         forecast=forecast_snapshot(),
+        air_quality=AirQualitySnapshot(
+            stations=(),
+            last_attempt_at=None,
+            last_success_at=None,
+            storage_available=True,
+            captured_at=END,
+        ),
+        air_history=AirQualityHistory(
+            pollutant="pm10",
+            start=START,
+            end=END,
+            series=(),
+            storage_available=True,
+        ),
         metric_key="pressure",
+        air_metric_key="pm10",
         now=END,
     )
 
     assert context["metric_key"] == "pressure"
+    assert context["air_metric_key"] == "pm10"
+    assert context["air"]["selected"]["key"] == "pm10"
     assert context["location_name"] == "Bielsko-Biała"
     assert context["source_home_url"] == "https://danepubliczne.imgw.pl/"
     assert context["forecast_source_url"] == "https://open-meteo.com/"
     assert context["forecast_license_url"] == "https://open-meteo.com/en/license"
     assert context["generated_display"] == "8 grudnia 2026, 18:05"
+
+
+def test_clear_sky_at_night_uses_a_neutral_night_icon() -> None:
+    hourly = (
+        HourlyForecast(
+            valid_at=datetime(2026, 12, 8, 20, tzinfo=UTC),
+            temperature_c=-2.0,
+            precipitation_probability_pct=0.0,
+            weather_code=0,
+            condition=condition_for(0),
+        ),
+    )
+    daily = (
+        DailyForecast(
+            date=date(2026, 12, 8),
+            temperature_min_c=-3.0,
+            temperature_max_c=2.0,
+            weather_code=0,
+            condition=condition_for(0),
+            precipitation_probability_max_pct=0.0,
+            sunrise=datetime(2026, 12, 8, 6, 30, tzinfo=UTC),
+            sunset=datetime(2026, 12, 8, 14, 45, tzinfo=UTC),
+            daylight_duration_minutes=495,
+        ),
+    )
+    snapshot = ForecastSnapshot(
+        status="fresh",
+        hourly=hourly,
+        daily=daily,
+        retrieved_at=END,
+        stale_after=END + timedelta(hours=2),
+    )
+
+    view = build_forecast_view(snapshot, END)
+    assert view["hourly"][0]["icon"] == "clear-night"
+    assert "noc" in view["hourly"][0]["condition"].lower()
+    assert "noc" in view["hourly"][0]["aria_label"].lower()

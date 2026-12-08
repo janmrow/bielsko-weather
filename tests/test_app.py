@@ -18,12 +18,17 @@ BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
 class FrozenClock:
     def __init__(self, now: datetime) -> None:
         self.now = now
+        self.monotonic_value = 0.0
 
     def __call__(self) -> datetime:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.monotonic_value
+
     def advance(self, delta: timedelta) -> None:
         self.now += delta
+        self.monotonic_value += delta.total_seconds()
 
 
 class FakeFetch:
@@ -58,7 +63,23 @@ def offline_forecast(clock: FrozenClock) -> ForecastService:
     return ForecastService(fetch_json=FakeFetch(RuntimeError("forecast offline")), clock=clock)
 
 
+async def warm(app: FastAPI) -> None:
+    """Run one collector-style refresh before exercising read-only handlers."""
+    for name in ("weather", "forecast"):
+        service = getattr(app.state, name, None)
+        refresh = getattr(service, "refresh", None)
+        if refresh is not None:
+            await refresh()
+
+
 async def request_many(app: FastAPI, *paths: str) -> list[httpx.Response]:
+    await warm(app)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        return [await client.get(path) for path in paths]
+
+
+async def request_many_raw(app: FastAPI, *paths: str) -> list[httpx.Response]:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return [await client.get(path) for path in paths]
@@ -134,10 +155,12 @@ def test_stale_page_keeps_the_last_valid_measurement() -> None:
     app = create_app(WeatherService(fetch_json=fetch, clock=clock), offline_forecast(clock))
 
     async def scenario() -> tuple[httpx.Response, httpx.Response, httpx.Response]:
+        await warm(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             fresh = await client.get("/api/weather/current")
             clock.advance(REFRESH_INTERVAL)
+            await warm(app)
             page = await client.get("/")
             api = await client.get("/api/weather/current")
             return fresh, page, api
@@ -500,9 +523,10 @@ def test_history_storage_failure_does_not_break_dashboard(caplog) -> None:
 
     assert page.status_code == 200
     assert "0,6°C" in page.text
-    assert "Historia jest jeszcze zbierana" in page.text
+    assert "Historia jest chwilowo niedostępna" in page.text
+    assert "Historia jest jeszcze zbierana" not in page.text
     assert "secret disk detail" not in page.text
-    assert "History query failed" in caplog.text
+    assert "Weather storage is unavailable" in caplog.text
 
 
 def test_first_dashboard_load_includes_the_new_observation_in_history(tmp_path) -> None:
@@ -547,3 +571,39 @@ def test_dashboard_shows_retrieval_time_in_daily_and_sun_cards() -> None:
 
     assert page.text.count("Prognoza pobrana") >= 3
     assert "Prognoza pobrana 8 grudnia 2026, 18:05" in page.text
+
+
+def test_history_api_reports_storage_failure_distinctly(caplog) -> None:
+    class BrokenHistoryStore:
+        def initialize(self) -> None:
+            return None
+
+        def latest(self):
+            return None
+
+        def save(self, observation) -> None:
+            return None
+
+        def history(self, start, end):
+            raise RuntimeError("secret disk detail")
+
+    clock = FrozenClock(BASE_TIME)
+    app = create_app(
+        WeatherService(
+            store=BrokenHistoryStore(),
+            fetch_json=FakeFetch(synop_payload()),
+            clock=clock,
+            monotonic=clock.monotonic,
+        ),
+        StaticForecastService(static_forecast_snapshot()),
+    )
+
+    response = asyncio.run(request_many(app, "/api/weather/history"))[0]
+    payload = response.json()
+
+    assert response.status_code == 200
+    assert payload["storage"]["status"] == "unavailable"
+    assert payload["coverage"]["status"] == "empty"
+    assert payload["coverage"]["observed_observations"] == 0
+    assert payload["observations"] == []
+    assert "secret disk detail" not in response.text

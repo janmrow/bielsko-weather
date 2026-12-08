@@ -8,6 +8,8 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from .air_quality import POLLUTANTS, AirQualityReading
+from .air_quality import UNIT as AIR_QUALITY_UNIT
 from .weather import SOURCE_NAME, STATION_ID, Observation
 
 logger = logging.getLogger(__name__)
@@ -17,6 +19,7 @@ DEFAULT_DB_PATH = BASE_DIR / "data" / "bielsko-weather.sqlite3"
 DB_PATH_ENV = "BIELSKO_WEATHER_DB_PATH"
 MAX_HISTORY_ROWS = 200
 MAX_QUERY_WINDOW = timedelta(hours=24)
+MAX_AIR_HISTORY_ROWS = 500
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 _CREATE_TABLE = """
@@ -71,6 +74,86 @@ wind_speed_kmh,
 wind_direction_deg,
 pressure_hpa,
 precipitation_mm
+"""
+
+_CREATE_AIR_QUALITY_TABLE = """
+CREATE TABLE IF NOT EXISTS air_quality_observations (
+    station_id INTEGER NOT NULL,
+    station_code TEXT NOT NULL,
+    sensor_id INTEGER NOT NULL,
+    sensor_code TEXT NOT NULL,
+    pollutant TEXT NOT NULL,
+    averaging_minutes INTEGER NOT NULL,
+    observed_at_us INTEGER NOT NULL,
+    retrieved_at_us INTEGER NOT NULL,
+    source_timestamp TEXT NOT NULL,
+    value REAL NOT NULL,
+    unit TEXT NOT NULL,
+    invalidated INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (station_id, sensor_id, observed_at_us)
+)
+"""
+
+_CREATE_AIR_QUALITY_INDEXES = (
+    """
+    CREATE INDEX IF NOT EXISTS air_quality_observed_at_idx
+    ON air_quality_observations (observed_at_us, invalidated)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS air_quality_pollutant_idx
+    ON air_quality_observations (pollutant, observed_at_us, invalidated)
+    """,
+)
+
+_AIR_QUALITY_UPSERT = """
+INSERT INTO air_quality_observations (
+    station_id,
+    station_code,
+    sensor_id,
+    sensor_code,
+    pollutant,
+    averaging_minutes,
+    observed_at_us,
+    retrieved_at_us,
+    source_timestamp,
+    value,
+    unit,
+    invalidated
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+ON CONFLICT (station_id, sensor_id, observed_at_us) DO UPDATE SET
+    station_code = excluded.station_code,
+    sensor_code = excluded.sensor_code,
+    pollutant = excluded.pollutant,
+    averaging_minutes = excluded.averaging_minutes,
+    retrieved_at_us = excluded.retrieved_at_us,
+    source_timestamp = excluded.source_timestamp,
+    value = excluded.value,
+    unit = excluded.unit,
+    invalidated = 0
+WHERE excluded.retrieved_at_us >= air_quality_observations.retrieved_at_us
+"""
+
+_AIR_QUALITY_INVALIDATE = """
+UPDATE air_quality_observations
+SET invalidated = 1, retrieved_at_us = ?
+WHERE station_id = ?
+  AND sensor_id = ?
+  AND observed_at_us = ?
+  AND retrieved_at_us <= ?
+"""
+
+_AIR_QUALITY_COLUMNS = """
+station_id,
+station_code,
+sensor_id,
+sensor_code,
+pollutant,
+averaging_minutes,
+observed_at_us,
+retrieved_at_us,
+source_timestamp,
+value,
+unit
 """
 
 
@@ -210,6 +293,199 @@ class ObservationStore:
             )
         except (TypeError, ValueError, OverflowError):
             logger.warning("Skipping malformed stored observation")
+            return None
+
+
+class AirQualityStore:
+    """Cohesive SQLite storage extension for validated GIOŚ observations."""
+
+    def __init__(self, path: str | Path = DEFAULT_DB_PATH) -> None:
+        self.path = Path(path)
+        self._initialized = False
+        self._init_lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls) -> AirQualityStore:
+        configured = os.environ.get(DB_PATH_ENV)
+        return cls(Path(configured).expanduser() if configured else DEFAULT_DB_PATH)
+
+    def initialize(self) -> None:
+        with self._init_lock:
+            if self._initialized:
+                return
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            connection = self._connect()
+            try:
+                connection.execute("PRAGMA journal_mode = WAL")
+                connection.execute("PRAGMA synchronous = NORMAL")
+                with connection:
+                    connection.execute(_CREATE_AIR_QUALITY_TABLE)
+                    for statement in _CREATE_AIR_QUALITY_INDEXES:
+                        connection.execute(statement)
+            finally:
+                connection.close()
+            self._initialized = True
+
+    def save_batch(
+        self,
+        station_id: int,
+        sensor_id: int,
+        readings: tuple[AirQualityReading, ...] | list[AirQualityReading],
+        invalidations: tuple[datetime, ...] | list[datetime] = (),
+        *,
+        retrieved_at: datetime,
+    ) -> None:
+        if not readings and not invalidations:
+            return
+        self.initialize()
+        connection = self._connect()
+        try:
+            with connection:
+                if readings:
+                    connection.executemany(
+                        _AIR_QUALITY_UPSERT,
+                        [
+                            (
+                                reading.station_id,
+                                reading.station_code,
+                                reading.sensor_id,
+                                reading.sensor_code,
+                                reading.pollutant,
+                                reading.averaging_minutes,
+                                _to_epoch_us(reading.observed_at),
+                                _to_epoch_us(reading.retrieved_at),
+                                reading.source_timestamp,
+                                reading.value,
+                                reading.unit,
+                            )
+                            for reading in readings
+                        ],
+                    )
+                if invalidations:
+                    invalidation_retrieved_at = _to_epoch_us(retrieved_at)
+                    connection.executemany(
+                        _AIR_QUALITY_INVALIDATE,
+                        [
+                            (
+                                invalidation_retrieved_at,
+                                station_id,
+                                sensor_id,
+                                _to_epoch_us(observed_at),
+                                invalidation_retrieved_at,
+                            )
+                            for observed_at in invalidations
+                        ],
+                    )
+        finally:
+            connection.close()
+
+    def save(self, reading: AirQualityReading) -> None:
+        self.save_batch(
+            reading.station_id,
+            reading.sensor_id,
+            [reading],
+            retrieved_at=reading.retrieved_at,
+        )
+
+    def latest(self, station_id: int, sensor_id: int) -> AirQualityReading | None:
+        self.initialize()
+        connection = self._connect()
+        try:
+            row = connection.execute(
+                f"""
+                SELECT {_AIR_QUALITY_COLUMNS}
+                FROM air_quality_observations
+                WHERE station_id = ? AND sensor_id = ? AND invalidated = 0
+                ORDER BY observed_at_us DESC
+                LIMIT 1
+                """,
+                (station_id, sensor_id),
+            ).fetchone()
+        finally:
+            connection.close()
+        return self._row_to_reading(row) if row is not None else None
+
+    def history(
+        self,
+        start: datetime,
+        end: datetime,
+        station_id: int,
+        sensor_id: int,
+    ) -> list[AirQualityReading]:
+        if end <= start:
+            raise ValueError("History window must end after it starts")
+        if end - start > MAX_QUERY_WINDOW:
+            raise ValueError("History window is too large")
+
+        self.initialize()
+        connection = self._connect()
+        try:
+            rows = connection.execute(
+                f"""
+                SELECT {_AIR_QUALITY_COLUMNS}
+                FROM air_quality_observations
+                WHERE station_id = ?
+                  AND sensor_id = ?
+                  AND observed_at_us >= ?
+                  AND observed_at_us <= ?
+                  AND invalidated = 0
+                ORDER BY observed_at_us ASC
+                LIMIT ?
+                """,
+                (
+                    station_id,
+                    sensor_id,
+                    _to_epoch_us(start),
+                    _to_epoch_us(end),
+                    MAX_AIR_HISTORY_ROWS,
+                ),
+            ).fetchall()
+        finally:
+            connection.close()
+
+        readings: list[AirQualityReading] = []
+        for row in rows:
+            reading = self._row_to_reading(row)
+            if reading is not None:
+                readings.append(reading)
+        return readings
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=5.0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
+        return connection
+
+    @staticmethod
+    def _row_to_reading(row: sqlite3.Row) -> AirQualityReading | None:
+        pollutant = row["pollutant"]
+        spec = POLLUTANTS.get(str(pollutant))
+        if spec is None:
+            logger.warning("Skipping stored air quality row with unexpected pollutant")
+            return None
+        try:
+            if row["unit"] != AIR_QUALITY_UNIT:
+                raise ValueError("Unexpected stored unit")
+            if int(row["averaging_minutes"]) != 60:
+                raise ValueError("Unexpected stored averaging period")
+            value = float(row["value"])
+            if not math.isfinite(value) or not 0.0 <= value <= spec.max_value:
+                raise ValueError("Invalid stored concentration")
+            return AirQualityReading(
+                station_id=int(row["station_id"]),
+                station_code=str(row["station_code"]),
+                sensor_id=int(row["sensor_id"]),
+                sensor_code=str(row["sensor_code"]),
+                pollutant=str(pollutant),
+                value=round(value, 1) + 0.0,
+                unit=str(row["unit"]),
+                averaging_minutes=int(row["averaging_minutes"]),
+                observed_at=_from_epoch_us(int(row["observed_at_us"])),
+                retrieved_at=_from_epoch_us(int(row["retrieved_at_us"])),
+                source_timestamp=str(row["source_timestamp"]),
+            )
+        except (TypeError, ValueError, OverflowError):
+            logger.warning("Skipping malformed stored air quality observation")
             return None
 
 

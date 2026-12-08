@@ -1,0 +1,42 @@
+{
+  "@context": {
+    "AqIndex": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "AqIndex": {
+    "Identyfikator stacji pomiarowej": null,
+    "Data wykonania obliczeń indeksu": null,
+    "Wartość indeksu": null,
+    "Nazwa kategorii indeksu": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika st": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika SO2": null,
+    "Wartość indeksu dla wskaźnika SO2": null,
+    "Nazwa kategorii indeksu dla wskażnika SO2": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika SO2": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika NO2": null,
+    "Wartość indeksu dla wskaźnika NO2": null,
+    "Nazwa kategorii indeksu dla wskażnika NO2": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika NO2": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika PM10": null,
+    "Wartość indeksu dla wskaźnika PM10": null,
+    "Nazwa kategorii indeksu dla wskaźnika PM10": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM10": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika PM2.5": null,
+    "Wartość indeksu dla wskaźnika PM2.5": null,
+    "Nazwa kategorii indeksu dla wskażnika PM2.5": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM2.5": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika O3": null,
+    "Wartość indeksu dla wskaźnika O3": null,
+    "Nazwa kategorii indeksu dla wskażnika O3": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika O3": null,
+    "Status indeksu ogólnego dla stacji pomiarowej": null,
+    "Kod zanieczyszczenia krytycznego": null
+  },
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex/132?page=0&size=20"
+  },
+  "totalPages": 1
+}

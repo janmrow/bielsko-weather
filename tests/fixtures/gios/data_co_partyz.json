@@ -1,0 +1,30 @@
+{
+  "@context": {
+    "Lista danych pomiarowych": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/data/getData"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "Lista danych pomiarowych": [
+    {
+      "Kod stanowiska": "SlBielPartyz-CO-1g",
+      "Data": "2026-12-08 20:00:00",
+      "Wartość": 436.0
+    },
+    {
+      "Kod stanowiska": "SlBielPartyz-CO-1g",
+      "Data": "2026-12-08 19:00:00",
+      "Wartość": 425.0
+    },
+    {
+      "Kod stanowiska": "SlBielPartyz-CO-1g",
+      "Data": "2026-12-06 00:00:00",
+      "Wartość": 1012.9999999999999
+    }
+  ],
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/data/getData/16550?page=0&size=200"
+  },
+  "totalPages": 1
+}

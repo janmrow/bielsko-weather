@@ -3,13 +3,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-import httpx
+from .http import UpstreamError, fetch_json
+from .refresh import RefreshSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -27,15 +29,17 @@ WARSAW_TZ = ZoneInfo(TIMEZONE)
 FORECAST_REFRESH_INTERVAL = timedelta(minutes=30)
 FORECAST_FRESHNESS_THRESHOLD = timedelta(hours=2)
 FETCH_TIMEOUT_SECONDS = 5.0
+TOTAL_TIMEOUT_SECONDS = 10.0
 MAX_RESPONSE_BYTES = 65_536
 MAX_HOURLY_ITEMS = 48
-MAX_DAILY_ITEMS = 7
+MAX_DAILY_ITEMS = 8
 VISIBLE_HOURS = 24
 VISIBLE_DAYS = 5
+REQUEST_DAYS = 6
+REQUEST_HOURS = VISIBLE_HOURS + 4
 
 ForecastStatus = Literal["fresh", "stale", "unavailable"]
 
-_UA = "BielskoWeather/0.2"
 _MIN_EPOCH = 946_684_800  # 2000-01-01
 _MAX_EPOCH = 4_102_444_800  # 2100-01-01
 
@@ -49,8 +53,8 @@ _REQUEST_PARAMS = {
     "longitude": str(LONGITUDE),
     "timezone": TIMEZONE,
     "timeformat": "unixtime",
-    "forecast_days": str(VISIBLE_DAYS),
-    "forecast_hours": str(VISIBLE_HOURS + 1),
+    "forecast_days": str(REQUEST_DAYS),
+    "forecast_hours": str(REQUEST_HOURS),
     "hourly": _HOURLY_PARAMS,
     "daily": _DAILY_PARAMS,
     "temperature_unit": "celsius",
@@ -162,20 +166,16 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-async def fetch_open_meteo() -> dict[str, Any]:
+async def fetch_open_meteo(*, transport: Any = None) -> dict[str, Any]:
     """Fetch the fixed Open-Meteo forecast endpoint. No user input reaches this URL."""
-    timeout = httpx.Timeout(FETCH_TIMEOUT_SECONDS)
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        follow_redirects=False,
-        headers={"User-Agent": _UA},
-    ) as client:
-        response = await client.get(API_URL, params=_REQUEST_PARAMS)
-        response.raise_for_status()
-        if len(response.content) > MAX_RESPONSE_BYTES:
-            raise ValueError("Open-Meteo response is unexpectedly large")
-        payload = response.json()
-
+    payload = await fetch_json(
+        API_URL,
+        params=_REQUEST_PARAMS,
+        timeout_seconds=FETCH_TIMEOUT_SECONDS,
+        total_timeout_seconds=TOTAL_TIMEOUT_SECONDS,
+        max_bytes=MAX_RESPONSE_BYTES,
+        transport=transport,
+    )
     if not isinstance(payload, dict):
         raise ValueError("Unexpected Open-Meteo response shape")
     return payload
@@ -257,6 +257,8 @@ def _parse_forecast(payload: dict[str, Any], *, fetched_at: datetime, now: datet
 
     hourly_times = [_parse_epoch(value) for value in hourly_arrays["time"]]
     _validate_chronological(hourly_times)
+    if any(value.minute or value.second or value.microsecond for value in hourly_times):
+        raise ValueError("Open-Meteo hourly timestamp is not a full hour")
     if hourly_times[0] < now - timedelta(hours=36) or hourly_times[-1] > now + timedelta(days=3):
         raise ValueError("Open-Meteo hourly timestamps outside supported range")
 
@@ -291,7 +293,11 @@ def _parse_forecast(payload: dict[str, Any], *, fetched_at: datetime, now: datet
     daily_times = [_parse_epoch(value) for value in daily_arrays["time"]]
     daily_dates = [value.astimezone(WARSAW_TZ).date() for value in daily_times]
     _validate_chronological_dates(daily_dates)
-    if daily_times[0] < now - timedelta(hours=36) or daily_times[-1] > now + timedelta(days=7):
+    for value in daily_times:
+        local = value.astimezone(WARSAW_TZ)
+        if local.hour or local.minute or local.second or local.microsecond:
+            raise ValueError("Open-Meteo daily timestamp is not local midnight")
+    if daily_times[0] < now - timedelta(hours=36) or daily_times[-1] > now + timedelta(days=8):
         raise ValueError("Open-Meteo daily timestamps outside supported range")
 
     daily_items: list[DailyForecast] = []
@@ -309,8 +315,16 @@ def _parse_forecast(payload: dict[str, Any], *, fetched_at: datetime, now: datet
         weather_code = _optional_weather_code(daily_arrays["weather_code"][index])
         sunrise = _optional_epoch(daily_arrays["sunrise"][index])
         sunset = _optional_epoch(daily_arrays["sunset"][index])
+        if sunrise is not None and sunrise.astimezone(WARSAW_TZ).date() != daily_dates[index]:
+            sunrise = None
+        if sunset is not None and sunset.astimezone(WARSAW_TZ).date() != daily_dates[index]:
+            sunset = None
         daylight_minutes = None
-        if sunrise is not None and sunset is not None and sunset > sunrise:
+        if (
+            sunrise is not None
+            and sunset is not None
+            and timedelta(0) < (sunset - sunrise) < timedelta(days=1)
+        ):
             daylight_minutes = int((sunset - sunrise).total_seconds() // 60)
 
         daily_items.append(
@@ -359,9 +373,11 @@ class ForecastService:
         *,
         fetch_json: Callable[[], Awaitable[dict[str, Any]]] = fetch_open_meteo,
         clock: Callable[[], datetime] = utc_now,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._fetch_json = fetch_json
         self._clock = clock
+        self._schedule = RefreshSchedule(FORECAST_REFRESH_INTERVAL, monotonic)
         self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
         self._forecast: Forecast | None = None
         self._last_attempt_at: datetime | None = None
@@ -376,23 +392,50 @@ class ForecastService:
         return lock
 
     async def get_forecast(self) -> ForecastSnapshot:
-        async with self._loop_lock():
-            now = self._clock()
-            if self._should_refresh(now):
-                await self._refresh(now)
-            return self._snapshot(self._clock())
+        """Refresh when due, then return a snapshot. HTTP handlers must use snapshot()."""
+        await self.refresh_if_due()
+        return await self.snapshot()
 
-    async def refresh_if_due(self) -> None:
+    async def refresh_if_due(self) -> bool:
         async with self._loop_lock():
-            now = self._clock()
-            if self._should_refresh(now):
-                await self._refresh(now)
+            if not self._schedule.due():
+                return False
+            self._schedule.note_attempt()
+            await self._refresh(self._clock())
+            return True
+
+    async def refresh(self) -> None:
+        """Unconditionally refresh. Owned by the background collector and tests."""
+        async with self._loop_lock():
+            await self._refresh(self._clock())
+
+    async def snapshot(self) -> ForecastSnapshot:
+        """Return the cached forecast without network or refresh locks."""
+        return self._snapshot(self._clock())
+
+    def seconds_until_due(self) -> float:
+        return self._schedule.seconds_until_due()
+
+    def health(self) -> dict[str, str]:
+        if self._forecast is None:
+            provider = "pending" if self._last_attempt_at is None else "unavailable"
+        elif self._last_refresh_failed:
+            provider = "degraded"
+        else:
+            provider = "ok"
+        return {"provider": provider}
 
     async def _refresh(self, now: datetime) -> None:
         self._last_attempt_at = now
         try:
             payload = await self._fetch_json()
             forecast = _parse_forecast(payload, fetched_at=self._clock(), now=self._clock())
+        except UpstreamError as exc:
+            logger.warning("Open-Meteo refresh failed; keeping cached forecast: %s", exc)
+            if exc.retry_after_seconds is not None:
+                self._schedule.defer(exc.retry_after_seconds)
+            self._last_refresh_failed = True
+            return
         except Exception:
             logger.warning("Open-Meteo refresh failed; keeping cached forecast", exc_info=True)
             self._last_refresh_failed = True
@@ -400,12 +443,6 @@ class ForecastService:
 
         self._forecast = forecast
         self._last_refresh_failed = False
-
-    def _should_refresh(self, now: datetime) -> bool:
-        return (
-            self._last_attempt_at is None
-            or now - self._last_attempt_at >= FORECAST_REFRESH_INTERVAL
-        )
 
     def _snapshot(self, now: datetime) -> ForecastSnapshot:
         if self._forecast is None:
@@ -419,12 +456,15 @@ class ForecastService:
 
         forecast = self._forecast
         age = now - forecast.fetched_at
-        status: ForecastStatus = (
-            "stale" if self._last_refresh_failed or age > FORECAST_FRESHNESS_THRESHOLD else "fresh"
-        )
         today = now.astimezone(WARSAW_TZ).date()
         hourly = tuple(item for item in forecast.hourly if item.valid_at > now)[:VISIBLE_HOURS]
         daily = tuple(item for item in forecast.daily if item.date >= today)[:VISIBLE_DAYS]
+        if not hourly and not daily:
+            status: ForecastStatus = "unavailable"
+        elif self._last_refresh_failed or age > FORECAST_FRESHNESS_THRESHOLD:
+            status = "stale"
+        else:
+            status = "fresh"
         return ForecastSnapshot(
             status=status,
             hourly=hourly,
@@ -465,6 +505,13 @@ def forecast_to_api(snapshot: ForecastSnapshot) -> dict[str, Any]:
         "status": snapshot.status,
         "retrieved_at": _utc_iso(snapshot.retrieved_at),
         "stale_after": _utc_iso(snapshot.stale_after),
+        "coverage": {
+            "hourly_count": len(snapshot.hourly),
+            "daily_count": len(snapshot.daily),
+            "has_hourly": bool(snapshot.hourly),
+            "has_daily": bool(snapshot.daily),
+            "partial": bool(snapshot.hourly) != bool(snapshot.daily),
+        },
         "timezone": TIMEZONE,
         "units": {
             "temperature_c": "°C",
