@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Aktualna temperatura powietrza w Bielsku-Białej ze stacji synoptycznej IMGW-PIB.">
+  <title>Bielsko Weather — pogoda w Bielsku-Białej</title>
+  <link rel="icon" href="{{ url_for('static', path='favicon.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}">
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <div>
+        <p class="brand">Bielsko Weather</p>
+        <p class="tagline">Pogoda w Bielsku-Białej</p>
+      </div>
+      <p class="place">Bielsko-Biała</p>
+    </header>
+
+    <main>
+      <article class="weather-card" aria-labelledby="station-name">
+        <div class="card-top">
+          <div>
+            <p class="eyebrow">IMGW-PIB · stacja synoptyczna {{ weather.station_id }}</p>
+            <h1 id="station-name">{{ weather.station_name }}</h1>
+          </div>
+          <p class="status status--{{ weather.status }}">
+            <span class="status-dot" aria-hidden="true"></span>
+            {{ status_label }}
+          </p>
+        </div>
+
+        <div class="reading">
+          <p class="temperature{% if weather.status == 'unavailable' %} temperature--empty{% endif %}"{% if weather.status == 'unavailable' %} aria-label="Brak danych"{% endif %}>{{ temperature_display }}</p>
+          <p class="reading-label">temperatura powietrza</p>
+        </div>
+
+        <p class="status-detail">{{ status_detail }}</p>
+
+        {% if weather.observed_at %}
+        <dl class="details">
+          <div>
+            <dt>Pomiar</dt>
+            <dd><time datetime="{{ observed_iso }}">{{ observed_display }}</time></dd>
+          </div>
+          <div>
+            <dt>{{ fetch_label }}</dt>
+            <dd><time datetime="{{ fetched_iso }}">{{ fetched_display }}</time></dd>
+          </div>
+        </dl>
+        {% endif %}
+      </article>
+    </main>
+
+    <footer class="site-footer">
+      <p class="footer-brand">Bielsko Weather</p>
+      <p>Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.</p>
+      <p>Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.</p>
+      <p class="footer-meta">
+        <a href="{{ source_home_url }}" rel="noreferrer">danepubliczne.imgw.pl</a>
+        <span aria-hidden="true">·</span>
+        Bez kont, reklam i śledzenia.
+      </p>
+    </footer>
+  </div>
+</body>
+</html>
