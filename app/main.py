@@ -81,7 +81,7 @@ def _template_context(snapshot: WeatherSnapshot) -> dict[str, Any]:
             if fetched_at is not None
             else None
         ),
-        "fetch_label": "Ostatnie pobranie" if snapshot.status == "stale" else "Pobrano",
+        "fetch_label": ("Ostatnie udane pobranie" if snapshot.status == "stale" else "Pobrano"),
         "status_label": _STATUS_LABELS[snapshot.status],
         "status_detail": _STATUS_DETAILS[snapshot.status],
         "source_home_url": SOURCE_HOME_URL,
@@ -89,7 +89,12 @@ def _template_context(snapshot: WeatherSnapshot) -> dict[str, Any]:
 
 
 def create_app(service: WeatherService | None = None) -> FastAPI:
-    app = FastAPI(title="Bielsko Weather")
+    app = FastAPI(
+        title="Bielsko Weather",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.weather = service or WeatherService()
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 

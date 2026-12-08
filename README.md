@@ -6,13 +6,13 @@ Darmowy, polskojęzyczny panel pogodowy dla Bielska-Białej. Ten pierwszy wycine
 
 - `GET /` — jeden responsywny kafelek z temperaturą, stacją, czasem pomiaru w Europe/Warsaw i uczciwym stanem danych.
 - `GET /api/weather/current` — te same znormalizowane dane w JSON (temperatura w °C, stacja, źródło, czas pomiaru, czas pobrania, status).
-- Statusy: `fresh` (pomiar nie starszy niż 90 minut), `stale` (ostatni poprawny pomiar po nieudanym odświeżeniu albo starszy niż 90 minut) i `unavailable` (brak poprawnego pomiaru).
-- Współdzielony cache w pamięci jednego procesu: odświeżenie najwyżej raz na 10 minut, także po błędzie; równoległe żądania nie wywołują wielu pobrań. Ostatni poprawny pomiar jest zachowywany i oznaczany jako `stale`.
+- Statusy: `fresh` (pomiar nie starszy niż 90 minut), `stale` (ostatni poprawny pomiar po nieudanym odświeżeniu, po odpowiedzi zawierającej tylko starszy pomiar albo starszy niż 90 minut) i `unavailable` (brak poprawnego pomiaru).
+- Współdzielony cache w pamięci jednego procesu: odświeżenie najwyżej raz na 10 minut, także po błędzie; równoległe żądania nie wywołują wielu pobrań. Ostatni poprawny pomiar jest zachowywany i oznaczany jako `stale`; nie ma górnego limitu retencji.
 - Brak kont, reklam, śledzenia i JavaScriptu; przeglądarka nie łączy się bezpośrednio z IMGW.
 
 ## Czego jeszcze nie ma
 
-Brak bazy danych, historii, wykresów, prognoz, jakości powietrza, innych stacji i uwierzytelniania. Cache jest ulotny — po restarcie procesu dane trzeba pobrać ponownie. Aplikacja jest przewidziana dla jednego procesu; każdy dodatkowy worker miałby własny cache.
+Brak bazy danych, historii, wykresów, prognoz, jakości powietrza, innych stacji i uwierzytelniania. Cache jest ulotny — po restarcie procesu dane trzeba pobrać ponownie. Aplikacja jest przewidziana dla jednego procesu i jednej pętli zdarzeń serwera; każdy dodatkowy worker miałby własny cache.
 
 ## Wymagania
 
@@ -44,7 +44,8 @@ Testy są deterministyczne: nie usypiają, nie łączą się z IMGW i kontroluj�
 - Endpoint (stały, bez danych użytkownika): <https://danepubliczne.imgw.pl/api/data/synop/id/12600>.
 - Dokumentacja API: <https://danepubliczne.imgw.pl/pl/apiinfo>.
 - Pola `data_pomiaru` i `godzina_pomiaru` są interpretowane jako UTC. Dokumentacja API nie deklaruje strefy czasowej wprost; przyjęto konwencję pomiarów SYNOP i potwierdzono empirycznie, że publikacja pomiaru następuje około 15 minut po pełnej godzinie UTC. Interfejs i pole `observed_at` w API prezentują czas w `Europe/Warsaw`.
-- Limit świeżości (90 minut) jest niezależny od TTL cache/odświeżania (10 minut). Wynika z nominalnie godzinowej kadencji źródła i zostawia margines na jedno opóźnione wydanie.
+- `fetched_at` to czas ostatniego **zaakceptowanego** pobrania, a nie ostatniej próby. Nieudane próby oraz odpowiedzi zawierające tylko starszy pomiar nie zmieniają tej wartości.
+- Limit świeżości (90 minut) jest niezależny od TTL cache/odświeżania (10 minut). Wynika z nominalnie godzinowej kadencji źródła i zostawia margines na jedno opóźnione wydanie. Ostatni poprawny pomiar nie jest usuwany po przekroczeniu progu — pozostaje widoczny jako `stale`.
 - Wymagana atrybucja: „Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.” Ponieważ dane są normalizowane, interfejs zawiera też: „Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.”
 - Dane IMGW są bezpłatne do celów prywatnych, a dane o wysokiej wartości mają szersze zasady ponownego wykorzystania. Komercyjne użycie poza tym zakresem może wymagać umowy z IMGW-PIB; szczegóły są w [regulaminie](https://danepubliczne.imgw.pl/pl/regulations).
 
