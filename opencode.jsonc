@@ -1,0 +1,42 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "developer",
+  "model": "opencode-go/deepseek-v4.1-flash",
+  "permissions": [
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
+    { "action": "subagent", "resource": "*", "effect": "deny" }
+  ],
+  "agents": {
+    "developer": {
+      "mode": "primary",
+      "model": "opencode-go/deepseek-v4.1-flash#max",
+      "description": "Implements and owns delivery according to AGENTS.md.",
+      "permissions": [
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+        { "action": "subagent", "resource": "tester", "effect": "allow" }
+      ]
+    },
+    "reviewer": {
+      "mode": "subagent",
+      "model": "opencode-go/glm-5.3-flash#max",
+      "description": "Read-only design and code review; report actionable findings.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "git status*", "effect": "allow" },
+        { "action": "shell", "resource": "git diff*", "effect": "allow" },
+        { "action": "shell", "resource": "git log*", "effect": "allow" },
+        { "action": "shell", "resource": "git show*", "effect": "allow" }
+      ]
+    },
+    "tester": {
+      "mode": "subagent",
+      "model": "opencode-go/minimax-m3.1-flash#max",
+      "description": "Independently verifies acceptance criteria and adds focused tests under tests/.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "edit", "resource": "tests/**", "effect": "allow" }
+      ]
+    }
+  }
+}
