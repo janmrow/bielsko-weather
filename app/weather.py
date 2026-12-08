@@ -147,13 +147,24 @@ class WeatherService:
     ) -> None:
         self._fetch_json = fetch_json
         self._clock = clock
-        self._lock = asyncio.Lock()
+        # asyncio locks bind to one event loop. A lock per loop keeps the
+        # service reusable by test clients while preserving stampede protection
+        # in the single event loop used by the deployed uvicorn process.
+        self._locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
         self._observation: Observation | None = None
         self._last_attempt_at: datetime | None = None
         self._last_refresh_failed = False
 
+    def _loop_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        lock = self._locks.get(loop)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[loop] = lock
+        return lock
+
     async def get_current(self) -> WeatherSnapshot:
-        async with self._lock:
+        async with self._loop_lock():
             now = self._clock()
             if self._should_refresh(now):
                 self._last_attempt_at = now
@@ -169,9 +180,9 @@ class WeatherService:
                         or candidate.observed_at >= self._observation.observed_at
                     ):
                         self._observation = candidate
+                        self._last_refresh_failed = False
                     else:
                         logger.warning("IMGW returned an older observation; keeping cached data")
-                    self._last_refresh_failed = False
 
             return self._snapshot(self._clock())
 

@@ -134,13 +134,22 @@ def test_stale_page_keeps_the_last_valid_measurement() -> None:
     assert fresh.json()["status"] == "fresh"
     assert "0,6°C" in page.text
     assert "Nieaktualne" in page.text
-    assert "Ostatnie pobranie" in page.text
+    assert "Ostatnie udane pobranie" in page.text
 
     payload = api.json()
     assert payload["status"] == "stale"
     assert payload["temperature_c"] == 0.6
     assert payload["observed_at"] == "2026-12-08T17:00:00+01:00"
     assert payload["fetched_at"] == "2026-12-08T17:05:00Z"
+
+
+def test_api_docs_and_schema_are_not_exposed() -> None:
+    app = create_app(WeatherService(fetch_json=FakeFetch(synop_payload())))
+
+    docs, schema = asyncio.run(request_many(app, "/docs", "/openapi.json"))
+
+    assert docs.status_code == 404
+    assert schema.status_code == 404
 
 
 def test_static_assets_are_served() -> None:
