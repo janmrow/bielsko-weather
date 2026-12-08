@@ -1,0 +1,116 @@
+from __future__ import annotations
+
+from datetime import UTC
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .weather import (
+    SOURCE_HOME_URL,
+    WARSAW_TZ,
+    WeatherService,
+    WeatherSnapshot,
+    snapshot_to_api,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
+
+_MONTHS_PL = (
+    "stycznia",
+    "lutego",
+    "marca",
+    "kwietnia",
+    "maja",
+    "czerwca",
+    "lipca",
+    "sierpnia",
+    "września",
+    "października",
+    "listopada",
+    "grudnia",
+)
+
+_STATUS_LABELS = {
+    "fresh": "Aktualne",
+    "stale": "Nieaktualne",
+    "unavailable": "Niedostępne",
+}
+_STATUS_DETAILS = {
+    "fresh": "Pomiar jest aktualny.",
+    "stale": "Ostatni poprawny pomiar może być nieaktualny.",
+    "unavailable": "Brak poprawnego pomiaru z IMGW-PIB. Spróbuj ponownie później.",
+}
+
+
+def _format_temperature(value: float | None) -> str:
+    if value is None:
+        return "—"
+    formatted = f"{value:.1f}".replace(".", ",")
+    if formatted == "-0,0":
+        formatted = "0,0"
+    return f"{formatted}°C"
+
+
+def _format_warsaw_datetime(value: Any) -> str:
+    local = value.astimezone(WARSAW_TZ)
+    return f"{local.day} {_MONTHS_PL[local.month - 1]} {local.year}, {local:%H:%M}"
+
+
+def _template_context(snapshot: WeatherSnapshot) -> dict[str, Any]:
+    observed_at = snapshot.observed_at
+    fetched_at = snapshot.fetched_at
+    return {
+        "weather": snapshot,
+        "temperature_display": _format_temperature(snapshot.temperature_c),
+        "observed_display": (
+            _format_warsaw_datetime(observed_at) if observed_at is not None else None
+        ),
+        "observed_iso": (
+            observed_at.astimezone(WARSAW_TZ).isoformat() if observed_at is not None else None
+        ),
+        "fetched_display": (
+            _format_warsaw_datetime(fetched_at) if fetched_at is not None else None
+        ),
+        "fetched_iso": (
+            fetched_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+            if fetched_at is not None
+            else None
+        ),
+        "fetch_label": "Ostatnie pobranie" if snapshot.status == "stale" else "Pobrano",
+        "status_label": _STATUS_LABELS[snapshot.status],
+        "status_detail": _STATUS_DETAILS[snapshot.status],
+        "source_home_url": SOURCE_HOME_URL,
+    }
+
+
+def create_app(service: WeatherService | None = None) -> FastAPI:
+    app = FastAPI(title="Bielsko Weather")
+    app.state.weather = service or WeatherService()
+    app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index(request: Request) -> HTMLResponse:
+        snapshot = await request.app.state.weather.get_current()
+        rendered = templates.TemplateResponse(
+            request=request,
+            name="index.html",
+            context=_template_context(snapshot),
+        )
+        rendered.headers["Cache-Control"] = "no-store"
+        return rendered
+
+    @app.get("/api/weather/current")
+    async def current_weather(request: Request, response: Response) -> dict[str, Any]:
+        snapshot = await request.app.state.weather.get_current()
+        response.headers["Cache-Control"] = "no-store"
+        return snapshot_to_api(snapshot)
+
+    return app
+
+
+app = create_app()
