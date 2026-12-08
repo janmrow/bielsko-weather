@@ -1,0 +1,71 @@
+{
+  "@context": {
+    "Lista stanowisk pomiarowych dla podanej stacji": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/station/sensors"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "Lista stanowisk pomiarowych dla podanej stacji": [
+    {
+      "Identyfikator stanowiska": 5154,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "arsen w PM10",
+      "Wskaźnik - wzór": "As(PM10)",
+      "Wskaźnik - kod": "As(PM10)",
+      "Id wskaźnika": 60
+    },
+    {
+      "Identyfikator stanowiska": 5161,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "tlenek azotu",
+      "Wskaźnik - wzór": "NO",
+      "Wskaźnik - kod": "NO",
+      "Id wskaźnika": 16
+    },
+    {
+      "Identyfikator stanowiska": 5162,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "dwutlenek azotu",
+      "Wskaźnik - wzór": "NO2",
+      "Wskaźnik - kod": "NO2",
+      "Id wskaźnika": 6
+    },
+    {
+      "Identyfikator stanowiska": 5164,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "ozon",
+      "Wskaźnik - wzór": "O3",
+      "Wskaźnik - kod": "O3",
+      "Id wskaźnika": 5
+    },
+    {
+      "Identyfikator stanowiska": 5167,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "pył zawieszony PM10",
+      "Wskaźnik - wzór": "PM10",
+      "Wskaźnik - kod": "PM10",
+      "Id wskaźnika": 3
+    },
+    {
+      "Identyfikator stanowiska": 5168,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "pył zawieszony PM10",
+      "Wskaźnik - wzór": "PM10",
+      "Wskaźnik - kod": "PM10",
+      "Id wskaźnika": 3
+    },
+    {
+      "Identyfikator stanowiska": 5171,
+      "Identyfikator stacji": 789,
+      "Wskaźnik": "dwutlenek siarki",
+      "Wskaźnik - wzór": "SO2",
+      "Wskaźnik - kod": "SO2",
+      "Id wskaźnika": 4
+    }
+  ],
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/station/sensors/789?page=0&size=200"
+  },
+  "totalPages": 1
+}

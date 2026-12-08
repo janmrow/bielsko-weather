@@ -170,3 +170,14 @@ def test_history_window_is_24_elapsed_hours_across_autumn_transition() -> None:
     assert format_datetime_local(window.end) == "25 października 2026, 23:00"
     assert format_local_iso(window.start).endswith("+02:00")
     assert format_local_iso(window.end).endswith("+01:00")
+
+
+def test_storage_unavailable_is_distinct_from_empty_history() -> None:
+    window = build_history_window([], START, END, storage_available=False)
+
+    assert window.storage_available is False
+    assert window.coverage.status == "empty"
+    assert window.observations == ()
+    payload = history_to_api(window)
+    assert payload["storage"] == {"status": "unavailable"}
+    assert payload["coverage"]["status"] == "empty"

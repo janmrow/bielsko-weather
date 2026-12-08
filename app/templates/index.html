@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Aktualne pomiary IMGW-PIB, historia obserwacji i prognoza modelowa dla Bielska-Białej.">
-  <title>Bielsko Weather — pogoda w Bielsku-Białej</title>
+  <meta name="description" content="Aktualne pomiary IMGW-PIB, historia obserwacji, prognoza modelowa i oficjalna jakość powietrza GIOŚ dla Bielska-Białej.">
+  <title>Bielsko Weather — pogoda i jakość powietrza w Bielsku-Białej</title>
   <link rel="icon" href="{{ url_for('static', path='favicon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}">
 </head>
@@ -46,6 +46,21 @@
       <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
         <path d="M4 14.2h7.5a2.8 2.8 0 0 0 .3-5.6 4.4 4.4 0 0 0-8.4-.8A3.1 3.1 0 0 0 4 14.2Z"/>
         <path d="M9.5 19.5h8.6a2.9 2.9 0 0 0 .3-5.8 4.5 4.5 0 0 0-8.7-.9 3.2 3.2 0 0 0-.2 6.7Z"/>
+      </g>
+    </symbol>
+    <symbol id="weather-clear-night" viewBox="0 0 24 24">
+      <path d="M20.2 15.2A8.2 8.2 0 0 1 8.8 3.8 8.4 8.4 0 1 0 20.2 15.2Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="weather-mostly-clear-night" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18.9 13.6A6.7 6.7 0 0 1 10.4 5.1a6.9 6.9 0 1 0 8.5 8.5Z"/>
+        <path d="M17.2 4.2v2.2M16.1 5.3h2.2"/>
+      </g>
+    </symbol>
+    <symbol id="weather-partly-cloudy-night" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18.2 12.2a5.9 5.9 0 0 1-7.4-7.4 6.2 6.2 0 1 0 7.4 7.4Z"/>
+        <path d="M9 19.2h9.1a2.9 2.9 0 0 0 .3-5.8 4.5 4.5 0 0 0-8.7-.9A3.2 3.2 0 0 0 9 19.2Z"/>
       </g>
     </symbol>
     <symbol id="weather-fog" viewBox="0 0 24 24">
@@ -149,8 +164,15 @@
       <p class="place"><svg class="icon icon--small" aria-hidden="true"><use href="#icon-location"></use></svg> Bielsko-Biała</p>
     </header>
 
+    <nav class="section-nav" aria-label="Sekcje panelu">
+      <a href="#pogoda">Pogoda teraz</a>
+      <a href="#jakosc-powietrza">Jakość powietrza</a>
+      <a href="#historia">Historia pogody</a>
+      <a href="#prognoza">Prognoza</a>
+    </nav>
+
     <main id="main" class="dashboard">
-      <section class="card current-card" aria-labelledby="current-heading">
+      <section id="pogoda" class="card current-card" aria-labelledby="current-heading">
         <div class="card-head">
           <div>
             <p class="eyebrow">IMGW-PIB · stacja synoptyczna {{ current.station_id }}</p>
@@ -209,8 +231,208 @@
         </dl>
       </section>
 
+      <section id="jakosc-powietrza" class="air-section" aria-labelledby="air-heading">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">GIOŚ · oficjalne pomiary godzinowe</p>
+            <h2 id="air-heading">Jakość powietrza w Bielsku-Białej</h2>
+          </div>
+          <p class="section-intro">Dwie stacje, dwa różne punkty widzenia. Indeks jest oficjalny i dotyczy konkretnej stacji, nie całego miasta.</p>
+        </div>
+
+        <p class="air-family-note">{{ air.family_explanation }}</p>
+
+        <div class="air-stations">
+          {% for station in air.stations %}
+          <article class="card air-station-card" aria-labelledby="air-station-{{ station.id }}">
+            <div class="card-head">
+              <div>
+                <p class="eyebrow">GIOŚ · {{ station.type_label }} · {{ station.area_label }}</p>
+                <h3 id="air-station-{{ station.id }}">{{ station.short_name }}</h3>
+                <p class="air-address">{{ station.name }} · {{ station.elevation_m }} m n.p.m.</p>
+              </div>
+              <div class="aq-index aq-index--{{ station.index.category_key }}">
+                <span class="aq-index-kicker">Oficjalny indeks</span>
+                <strong class="aq-index-category">{{ station.index.category }}</strong>
+                <span class="aq-index-status">{{ station.index.status_label }}</span>
+              </div>
+            </div>
+
+            {% if station.index.has_timestamp %}
+            <p class="aq-meta">
+              Obliczono: <time datetime="{{ station.index.calculated_iso }}">{{ station.index.calculated_display }}</time>
+              {% if station.index.critical %} · czynnik krytyczny: {{ station.index.critical.label }}{% endif %}
+            </p>
+            {% else %}
+            <p class="aq-meta">{{ station.index.detail }}</p>
+            {% endif %}
+
+            <div class="pollutant-grid">
+              {% for measure in station.primary %}
+              <div class="pollutant{% if not measure.available %} pollutant--missing{% endif %}">
+                <div class="pollutant-head">
+                  <span class="pollutant-label">{{ measure.label }}</span>
+                  <span class="status status--{{ measure.status }}"><span class="status-dot" aria-hidden="true"></span>{{ measure.status_label }}</span>
+                </div>
+                <p class="pollutant-value">{{ measure.value_display }}</p>
+                <p class="pollutant-meta">godzina {{ measure.interval_display }}</p>
+                {% for note in measure.notes %}
+                <p class="pollutant-note">{{ note }}</p>
+                {% endfor %}
+              </div>
+              {% endfor %}
+            </div>
+
+            {% if station.secondary %}
+            <div class="pollutant-secondary" aria-label="Pozostałe pomiary">
+              {% for measure in station.secondary %}
+              <div class="pollutant-compact{% if not measure.available %} pollutant--missing{% endif %}">
+                <span class="pollutant-compact-label">{{ measure.label }}</span>
+                <strong>{{ measure.value_display }}</strong>
+                <span class="status status--{{ measure.status }}">{{ measure.status_label }}</span>
+                <span class="pollutant-compact-time">godzina {{ measure.interval_display }}</span>
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+
+            {% if station.unsupported %}
+            <p class="air-unsupported">Nie mierzone na tej stacji: {{ station.unsupported|join(', ') }}.</p>
+            {% endif %}
+
+            <p class="air-station-foot">
+              {{ station.coverage_label }}
+              Czasy w Europe/Warsaw; podane godziny opisują pełny okres uśredniania.
+              <a href="{{ station.info_url }}" rel="noreferrer">Szczegóły stacji w GIOŚ</a>.
+            </p>
+          </article>
+          {% endfor %}
+        </div>
+
+        <section class="card air-history-card" aria-labelledby="air-history-heading">
+          <div class="card-head card-head--wrap">
+            <div>
+              <p class="eyebrow">GIOŚ · ostatnie 24 godziny · {{ air.selected.name }}</p>
+              <h3 id="air-history-heading">Jak zmieniało się powietrze</h3>
+            </div>
+            <nav class="metric-switcher metric-switcher--wrap" aria-label="Zanieczyszczenie na wykresie">
+              {% for metric in air.metrics %}
+              <a href="/?metric={{ metric_key }}&aq={{ metric.key }}" class="metric-option{% if metric.active %} is-active{% endif %}"{% if metric.active %} aria-current="page"{% endif %}>{{ metric.label }}</a>
+              {% endfor %}
+            </nav>
+          </div>
+
+          {% if air.has_data %}
+          <div class="chart-stats" aria-label="Zakresy zaobserwowanych stężeń">
+            {% for summary in air.series %}
+            <div>
+              <span>{{ summary.label }} · min.–maks.</span>
+              <strong>{{ summary.min_label }} – {{ summary.max_label }}</strong>
+              <span>{{ summary.observation_count }} pomiarów · {{ summary.coverage_label }}</span>
+            </div>
+            {% endfor %}
+          </div>
+
+          <figure class="history-figure air-history-figure">
+            <svg class="history-chart air-chart" viewBox="0 0 {{ air.chart.width }} {{ air.chart.height }}" role="img" aria-labelledby="air-chart-title air-chart-desc">
+              <title id="air-chart-title">Wykres: {{ air.selected.label }}, ostatnie 24 godziny</title>
+              <desc id="air-chart-desc">{{ air.chart.aria_description }}</desc>
+              <text class="chart-unit" x="{{ air.chart.left }}" y="{{ air.chart.top - 4 }}" text-anchor="start">{{ air.chart.unit }}</text>
+              <g class="chart-grid">
+                {% for tick in air.chart.y_ticks %}
+                <line x1="{{ air.chart.left }}" x2="{{ air.chart.width - air.chart.right }}" y1="{{ tick.position }}" y2="{{ tick.position }}"/>
+                <text x="{{ air.chart.left - 8 }}" y="{{ tick.position + 4 }}" text-anchor="end">{{ tick.label }}</text>
+                {% endfor %}
+              </g>
+              <line class="chart-axis" x1="{{ air.chart.left }}" x2="{{ air.chart.left }}" y1="{{ air.chart.top }}" y2="{{ air.chart.height - air.chart.bottom }}"/>
+              <line class="chart-axis" x1="{{ air.chart.left }}" x2="{{ air.chart.width - air.chart.right }}" y1="{{ air.chart.height - air.chart.bottom }}" y2="{{ air.chart.height - air.chart.bottom }}"/>
+              {% for series in air.chart.series %}
+              <g class="compare-series compare-series--{{ loop.index0 }} compare-series--{{ series.line_style }}">
+                {% for segment in series.segments %}
+                <path class="chart-area" d="{{ segment.area_path }}"/>
+                {% endfor %}
+                {% for segment in series.segments %}
+                <path class="chart-line" d="{{ segment.path }}"/>
+                {% endfor %}
+                {% for dot in series.dots %}
+                {% if series.marker == "square" %}
+                <rect class="chart-dot" x="{{ dot.x - 3 }}" y="{{ dot.y - 3 }}" width="6" height="6" rx="1"/>
+                {% else %}
+                <circle class="chart-dot" cx="{{ dot.x }}" cy="{{ dot.y }}" r="3.6"/>
+                {% endif %}
+                {% endfor %}
+              </g>
+              {% endfor %}
+              <g class="chart-x-labels">
+                {% for tick in air.chart.x_ticks %}
+                <text x="{{ tick.position }}" y="{{ air.chart.height - 10 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>
+                {% endfor %}
+              </g>
+            </svg>
+            <figcaption>
+              <span>{{ air.window_label }}</span>
+              <span>{{ air.selected.label }} · {{ air.selected.unit }} · wspólna skala · czas lokalny</span>
+            </figcaption>
+          </figure>
+
+          {% if air.chart.series|length > 1 %}
+          <ul class="chart-legend" aria-label="Legenda wykresu">
+            {% for series in air.chart.series %}
+            <li><span class="legend-sample legend-sample--{{ series.line_style }}" aria-hidden="true"></span>{{ series.label }}</li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+
+          {% for note in air.coverage_notes %}
+          <p class="coverage-note">{{ note }}</p>
+          {% endfor %}
+
+          <details class="chart-data">
+            <summary>Dane wykresu</summary>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Tabela pomiarów jakości powietrza">
+              <table>
+                <caption>Pomiary {{ air.selected.label }} w ostatnich 24 godzinach</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Czas</th>
+                    {% for station in air.table_stations %}
+                    <th scope="col">{{ station.label }}</th>
+                    {% endfor %}
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for record in air.records %}
+                  <tr>
+                    <td><time datetime="{{ record.iso }}">{{ record.date }}, {{ record.time }}</time></td>
+                    {% for value in record.cells %}
+                    <td{% if value.missing %} class="is-missing"{% endif %}>{{ value.display }}</td>
+                    {% endfor %}
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% else %}
+          <div class="empty-state">
+            <p class="empty-title">{{ air.empty_title }}</p>
+            <p class="empty-hint">{{ air.empty_hint }}</p>
+            {% for note in air.coverage_notes %}
+            <p>{{ note }}</p>
+            {% endfor %}
+          </div>
+          {% endif %}
+
+          <p class="source-note">
+            Źródło: {{ air.source.name }}. Indeks jest oficjalnym indeksem GIOŚ dla wskazanej stacji;
+            aplikacja nie oblicza własnego indeksu miejskiego ani nie uśrednia stacji.
+            <a href="{{ air.source.index_url }}" rel="noreferrer">Metodologia i informacje GIOŚ</a>.
+          </p>
+        </section>
+      </section>
+
       <div class="dashboard-row">
-        <section class="card history-card" aria-labelledby="history-heading">
+        <section id="historia" class="card history-card" aria-labelledby="history-heading">
           <div class="card-head card-head--wrap">
             <div>
               <p class="eyebrow">Ostatnie 24 godziny · IMGW-PIB</p>
@@ -218,7 +440,7 @@
             </div>
             <nav class="metric-switcher" aria-label="Metryka wykresu">
               {% for metric in history.metrics %}
-              <a href="/?metric={{ metric.key }}" class="metric-option{% if metric.active %} is-active{% endif %}"{% if metric.active %} aria-current="page"{% endif %}>{{ metric.label }}</a>
+              <a href="/?metric={{ metric.key }}&aq={{ air_metric_key }}" class="metric-option{% if metric.active %} is-active{% endif %}"{% if metric.active %} aria-current="page"{% endif %}>{{ metric.label }}</a>
               {% endfor %}
             </nav>
           </div>
@@ -270,7 +492,7 @@
 
           <details class="chart-data">
             <summary>Dane wykresu</summary>
-            <div class="table-wrap">
+            <div class="table-wrap" tabindex="0" role="region" aria-label="Tabela pomiarów pogody">
               <table>
                 <caption>Pomiary {{ history.metric_title|lower }} w ostatnich 24 godzinach</caption>
                 <thead>
@@ -338,7 +560,7 @@
         </section>
       </div>
 
-      <section class="card hourly-card" aria-labelledby="hourly-heading">
+      <section id="prognoza" class="card hourly-card" aria-labelledby="hourly-heading">
         <div class="card-head card-head--wrap">
           <div>
             <p class="eyebrow">Prognoza modelowa · Open-Meteo · nie jest pomiarem</p>
@@ -436,9 +658,11 @@
             <div class="day-range">
               <span class="day-temp day-temp--min">{{ day.temperature_min }}</span>
               <span class="range-track" aria-hidden="true">
-                {% if day.range_left is not none %}
-                <span class="range-fill" style="left: {{ day.range_left }}%; width: {{ day.range_width }}%"></span>
-                {% endif %}
+                <svg viewBox="0 0 100 6" preserveAspectRatio="none" focusable="false">
+                  {% if day.range_left is not none %}
+                  <rect class="range-fill" x="{{ day.range_left }}" y="0" width="{{ day.range_width }}" height="6" rx="3"/>
+                  {% endif %}
+                </svg>
               </span>
               <span class="day-temp day-temp--max">{{ day.temperature_max }}</span>
             </div>
@@ -467,11 +691,13 @@
           <p class="footer-brand">Bielsko Weather</p>
           <p>Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.</p>
           <p>Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.</p>
+          <p>Dane o jakości powietrza pochodzą z Głównego Inspektoratu Ochrony Środowiska (GIOŚ) i zostały przetworzone. Indeks jakości powietrza jest oficjalnym indeksem GIOŚ.</p>
         </div>
         <div>
           <p class="footer-heading">Źródła i prywatność</p>
           <p><a href="{{ source_home_url }}" rel="noreferrer">IMGW-PIB — dane publiczne</a></p>
           <p><a href="{{ forecast_source_url }}" rel="noreferrer">Open-Meteo</a> · <a href="{{ forecast_license_url }}" rel="noreferrer">licencja CC BY 4.0</a></p>
+          <p><a href="{{ air.source.url }}" rel="noreferrer">GIOŚ — jakość powietrza</a> · <a href="{{ air.source.terms_url }}" rel="noreferrer">warunki korzystania</a></p>
           <p class="footer-meta">Czasy w Europe/Warsaw. Bez kont, reklam, analityki i śledzenia. Przeglądarka nie łączy się bezpośrednio z dostawcami danych.</p>
         </div>
       </div>

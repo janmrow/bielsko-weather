@@ -4,6 +4,8 @@ import math
 from datetime import datetime
 from typing import Any
 
+from .air_presentation import build_air_quality_view
+from .air_quality import AirQualityHistory, AirQualitySnapshot
 from .charts import (
     DEFAULT_METRIC,
     HISTORY_METRICS,
@@ -70,7 +72,9 @@ _FORECAST_STATUS_LABELS = {
 def build_current_view(snapshot: WeatherSnapshot) -> dict[str, Any]:
     has_observation = snapshot.observed_at is not None
     wind_note = "Brak danych"
-    if snapshot.wind_direction_deg is not None:
+    if snapshot.wind_speed_kmh is not None and snapshot.wind_speed_kmh <= 0.0:
+        wind_note = "cisza"
+    elif snapshot.wind_direction_deg is not None:
         wind_note = (
             f"{snapshot.wind_direction_compass} · {format_number(snapshot.wind_direction_deg, 0)}°"
         )
@@ -146,7 +150,9 @@ def build_history_view(window: HistoryWindow, metric_key: str) -> dict[str, Any]
     chart = build_history_chart(window, metric_key)
     coverage = window.coverage
 
-    if coverage.status == "empty":
+    if not window.storage_available:
+        coverage_label = "Nie można teraz odczytać historii z bazy."
+    elif coverage.status == "empty":
         coverage_label = (
             "Historia jest jeszcze zbierana. Pierwsze pomiary pojawią się "
             "po rozpoczęciu działania aplikacji."
@@ -160,6 +166,11 @@ def build_history_view(window: HistoryWindow, metric_key: str) -> dict[str, Any]
         )
 
     coverage_notes: list[str] = []
+    if not window.storage_available:
+        coverage_notes.append(
+            "Bieżący pomiar może pozostać widoczny, ale zapisana historia jest "
+            "chwilowo niedostępna."
+        )
     if coverage.gaps:
         coverage_notes.append("Przerwy na wykresie oznaczają brak danych; linia nie jest łączona.")
     if coverage.missing_at_start and coverage.status != "empty":
@@ -167,7 +178,10 @@ def build_history_view(window: HistoryWindow, metric_key: str) -> dict[str, Any]
     if coverage.missing_at_end and coverage.status != "empty":
         coverage_notes.append("Ostatni pomiar jest starszy niż koniec okna.")
 
-    if not window.observations:
+    if not window.storage_available:
+        empty_title = "Historia jest chwilowo niedostępna."
+        empty_hint = "Nie interpretuj braku wykresu jako braku pomiarów."
+    elif not window.observations:
         empty_title = coverage_label
         empty_hint = (
             "Zbieranie odbywa się automatycznie co około 10 minut, także bez odwiedzin strony."
@@ -260,27 +274,49 @@ def _day_range_scale(daily: tuple[DailyForecast, ...]) -> tuple[float, float]:
     return float(minimum), float(maximum)
 
 
+def _night_icon(icon: str) -> str:
+    if icon == "clear":
+        return "clear-night"
+    if icon == "mostly-clear":
+        return "mostly-clear-night"
+    if icon == "partly-cloudy":
+        return "partly-cloudy-night"
+    return icon
+
+
 def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, Any]:
     today = now.astimezone(WARSAW_TZ).date()
-    hourly_items = [
-        {
-            "time": format_time_local(item.valid_at),
-            "datetime_label": format_datetime_local(item.valid_at),
-            "iso": format_utc_iso(item.valid_at),
-            "temperature": format_temperature(item.temperature_c),
-            "temperature_value": format_number(item.temperature_c, 1),
-            "probability": format_probability(item.precipitation_probability_pct),
-            "condition": item.condition.label,
-            "icon": item.condition.icon,
-            "aria_label": (
-                f"{format_datetime_local(item.valid_at)}: "
-                f"{format_temperature(item.temperature_c)}, "
-                f"{item.condition.label.lower()}, "
-                f"opad {format_probability(item.precipitation_probability_pct)}"
-            ),
-        }
-        for item in snapshot.hourly
-    ]
+    sun_windows = {
+        day.date: (day.sunrise, day.sunset)
+        for day in snapshot.daily
+        if day.sunrise is not None and day.sunset is not None
+    }
+    hourly_items = []
+    for item in snapshot.hourly:
+        night = False
+        window = sun_windows.get(item.valid_at.astimezone(WARSAW_TZ).date())
+        if window is not None and (item.valid_at < window[0] or item.valid_at >= window[1]):
+            night = True
+        icon = _night_icon(item.condition.icon) if night else item.condition.icon
+        condition = item.condition.label + (" · noc" if night else "")
+        hourly_items.append(
+            {
+                "time": format_time_local(item.valid_at),
+                "datetime_label": format_datetime_local(item.valid_at),
+                "iso": format_utc_iso(item.valid_at),
+                "temperature": format_temperature(item.temperature_c),
+                "temperature_value": format_number(item.temperature_c, 1),
+                "probability": format_probability(item.precipitation_probability_pct),
+                "condition": condition,
+                "icon": icon,
+                "aria_label": (
+                    f"{format_datetime_local(item.valid_at)}: "
+                    f"{format_temperature(item.temperature_c)}, "
+                    f"{condition.lower()}, "
+                    f"opad {format_probability(item.precipitation_probability_pct)}"
+                ),
+            }
+        )
 
     scale_min, scale_max = _day_range_scale(snapshot.daily)
     daily_items = []
@@ -312,7 +348,11 @@ def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, 
     retrieved_display = format_datetime_local(snapshot.retrieved_at)
     stale_after_display = format_datetime_local(snapshot.stale_after)
     detail = ""
-    if snapshot.status == "stale":
+    if snapshot.status == "unavailable" and snapshot.retrieved_at is not None:
+        detail = (
+            f"Ostatnie pobranie {retrieved_display} nie zawiera już użytecznych przyszłych danych."
+        )
+    elif snapshot.status == "stale":
         detail = (
             f"Ostatnia poprawna prognoza pochodzi z {retrieved_display}. "
             "Nowa próba pobrania nie powiodła się."
@@ -321,6 +361,10 @@ def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, 
         detail = "Nie udało się pobrać prognozy modelowej."
     elif snapshot.retrieved_at is not None:
         detail = f"Prognoza pobrana {retrieved_display}."
+    if snapshot.status != "unavailable" and (not hourly_items or not daily_items):
+        missing = "godzinowa" if not hourly_items else "dzienna"
+        partial = f"Brak użytecznej prognozy {missing} w tym pobraniu."
+        detail = f"{detail} {partial}".strip()
 
     return {
         "status": snapshot.status,
@@ -328,6 +372,9 @@ def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, 
         "detail": detail,
         "has_hourly": bool(hourly_items),
         "has_daily": bool(daily_items),
+        "is_partial": snapshot.status != "unavailable" and (not hourly_items or not daily_items),
+        "hourly_count": len(hourly_items),
+        "daily_count": len(daily_items),
         "hourly": hourly_items,
         "daily": daily_items,
         "trend": trend,
@@ -419,17 +466,23 @@ def build_dashboard_context(
     weather: WeatherSnapshot,
     history: HistoryWindow,
     forecast: ForecastSnapshot,
+    air_quality: AirQualitySnapshot,
+    air_history: AirQualityHistory,
     metric_key: str,
+    air_metric_key: str,
     now: datetime,
 ) -> dict[str, Any]:
+    air_view = build_air_quality_view(air_quality, air_history, air_metric_key, now)
     return {
         "current": build_current_view(weather),
         "history": build_history_view(history, metric_key),
         "forecast": build_forecast_view(forecast, now),
+        "air": air_view,
         "sun": build_sun_view(forecast, now),
         "location_name": STATION_NAME,
         "station_id": STATION_ID,
         "metric_key": metric_key,
+        "air_metric_key": air_metric_key,
         "metric_default": DEFAULT_METRIC,
         "source_home_url": SOURCE_HOME_URL,
         "forecast_source_url": FORECAST_SOURCE_URL,

@@ -1,0 +1,42 @@
+{
+  "@context": {
+    "AqIndex": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "AqIndex": {
+    "Identyfikator stacji pomiarowej": 10158,
+    "Data wykonania obliczeń indeksu": "2026-12-08 20:20:26",
+    "Wartość indeksu": 1,
+    "Nazwa kategorii indeksu": "Dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika st": "2026-12-08 20:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika SO2": null,
+    "Wartość indeksu dla wskaźnika SO2": null,
+    "Nazwa kategorii indeksu dla wskażnika SO2": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika SO2": null,
+    "Data wykonania obliczeń indeksu dla wskaźnika NO2": "2026-12-08 20:20:26",
+    "Wartość indeksu dla wskaźnika NO2": 0,
+    "Nazwa kategorii indeksu dla wskażnika NO2": "Bardzo dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika NO2": "2026-12-08 20:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika PM10": "2026-12-08 20:20:26",
+    "Wartość indeksu dla wskaźnika PM10": 0,
+    "Nazwa kategorii indeksu dla wskażnika PM10": "Bardzo dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM10": "2026-12-08 20:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika PM2.5": "2026-12-08 20:20:26",
+    "Wartość indeksu dla wskaźnika PM2.5": 1,
+    "Nazwa kategorii indeksu dla wskażnika PM2.5": "Dobry",
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika PM2.5": "2026-12-08 20:00:00",
+    "Data wykonania obliczeń indeksu dla wskaźnika O3": null,
+    "Wartość indeksu dla wskaźnika O3": null,
+    "Nazwa kategorii indeksu dla wskażnika O3": null,
+    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika O3": null,
+    "Status indeksu ogólnego dla stacji pomiarowej": true,
+    "Kod zanieczyszczenia krytycznego": "PYL"
+  },
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/aqindex/getIndex/10158?page=0&size=20"
+  },
+  "totalPages": 1
+}

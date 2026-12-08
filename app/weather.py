@@ -4,13 +4,15 @@ import asyncio
 import logging
 import math
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
-import httpx
+from .http import UpstreamError, fetch_json
+from .refresh import RefreshSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +26,13 @@ WARSAW_TZ = ZoneInfo("Europe/Warsaw")
 REFRESH_INTERVAL = timedelta(minutes=10)
 FRESHNESS_THRESHOLD = timedelta(minutes=90)
 FETCH_TIMEOUT_SECONDS = 5.0
+TOTAL_TIMEOUT_SECONDS = 10.0
 MAX_RESPONSE_BYTES = 32_768
 FUTURE_TOLERANCE = timedelta(minutes=10)
 
 Status = Literal["fresh", "stale", "unavailable"]
 
 _DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_UA = "BielskoWeather/0.2"
 
 UNITS = {
     "temperature_c": "°C",
@@ -133,20 +135,15 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-async def fetch_imgw_synop() -> dict[str, Any]:
+async def fetch_imgw_synop(*, transport: Any = None) -> dict[str, Any]:
     """Fetch the fixed public IMGW endpoint. No user input reaches this URL."""
-    timeout = httpx.Timeout(FETCH_TIMEOUT_SECONDS)
-    async with httpx.AsyncClient(
-        timeout=timeout,
-        follow_redirects=False,
-        headers={"User-Agent": _UA},
-    ) as client:
-        response = await client.get(SOURCE_URL)
-        response.raise_for_status()
-        if len(response.content) > MAX_RESPONSE_BYTES:
-            raise ValueError("IMGW response is unexpectedly large")
-        payload = response.json()
-
+    payload = await fetch_json(
+        SOURCE_URL,
+        timeout_seconds=FETCH_TIMEOUT_SECONDS,
+        total_timeout_seconds=TOTAL_TIMEOUT_SECONDS,
+        max_bytes=MAX_RESPONSE_BYTES,
+        transport=transport,
+    )
     if not isinstance(payload, dict):
         raise ValueError("Unexpected IMGW response shape")
     return payload
@@ -286,6 +283,7 @@ class WeatherService:
         store: ObservationArchive | None = None,
         fetch_json: Callable[[], Awaitable[dict[str, Any]]] = fetch_imgw_synop,
         clock: Callable[[], datetime] = utc_now,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if store is None:
             # Imported lazily to keep storage and observation modules independent.
@@ -296,6 +294,7 @@ class WeatherService:
         self._store = store
         self._fetch_json = fetch_json
         self._clock = clock
+        self._schedule = RefreshSchedule(REFRESH_INTERVAL, monotonic)
         # asyncio locks bind to one event loop. A lock per loop keeps the
         # service reusable by test clients while preserving stampede protection
         # in the single event loop used by the deployed uvicorn process.
@@ -303,6 +302,7 @@ class WeatherService:
         self._observation: Observation | None = None
         self._last_attempt_at: datetime | None = None
         self._last_refresh_failed = False
+        self._storage_available: bool | None = None
         self._started = False
 
     def _loop_lock(self) -> asyncio.Lock:
@@ -325,8 +325,10 @@ class WeatherService:
                 await asyncio.to_thread(self._store.initialize)
                 latest = await asyncio.to_thread(self._store.latest)
             except Exception:
+                self._set_storage_available(False)
                 logger.exception("Observation store unavailable; starting without restored history")
             else:
+                self._set_storage_available(True)
                 if latest is not None and (
                     self._observation is None or latest.observed_at > self._observation.observed_at
                 ):
@@ -334,36 +336,79 @@ class WeatherService:
             self._started = True
 
     async def get_current(self) -> WeatherSnapshot:
+        """Refresh when due, then return a snapshot. HTTP handlers must use snapshot()."""
+        await self.start()
+        await self._refresh_if_due()
+        return await self.snapshot()
+
+    async def refresh_if_due(self) -> bool:
+        await self.start()
+        return await self._refresh_if_due()
+
+    async def refresh(self) -> None:
+        """Unconditionally refresh. Owned by the background collector and tests."""
         await self.start()
         async with self._loop_lock():
-            now = self._clock()
-            if self._should_refresh(now):
-                await self._refresh(now)
+            await self._refresh(self._clock())
 
-            return self._snapshot(self._clock())
-
-    async def refresh_if_due(self) -> WeatherSnapshot:
-        """Refresh when the shared request budget allows it, then snapshot."""
-        await self.start()
+    async def _refresh_if_due(self) -> bool:
         async with self._loop_lock():
-            now = self._clock()
-            if self._should_refresh(now):
-                await self._refresh(now)
+            if not self._schedule.due():
+                return False
+            self._schedule.note_attempt()
+            await self._refresh(self._clock())
+            return True
 
-            return self._snapshot(self._clock())
+    async def snapshot(self) -> WeatherSnapshot:
+        """Return the last accepted observation without network or refresh locks."""
+        await self.start()
+        return self._snapshot(self._clock())
+
+    def seconds_until_due(self) -> float:
+        return self._schedule.seconds_until_due()
 
     def now(self) -> datetime:
         return self._clock()
 
+    def _set_storage_available(self, available: bool) -> None:
+        if self._storage_available != available:
+            if available:
+                logger.info("Weather storage is available")
+            else:
+                logger.warning("Weather storage is unavailable")
+        self._storage_available = available
+
+    def health(self) -> dict[str, str]:
+        storage = "ok" if self._storage_available is not False else "unavailable"
+        if self._observation is None:
+            provider = "pending" if self._last_attempt_at is None else "unavailable"
+        elif self._last_refresh_failed:
+            provider = "degraded"
+        else:
+            provider = "ok"
+        return {"storage": storage, "provider": provider}
+
     async def read_history(self, start: datetime, end: datetime) -> list[Observation]:
         await self.start()
-        return await asyncio.to_thread(self._store.history, start, end)
+        try:
+            observations = await asyncio.to_thread(self._store.history, start, end)
+        except Exception:
+            self._set_storage_available(False)
+            raise
+        self._set_storage_available(True)
+        return observations
 
     async def _refresh(self, now: datetime) -> None:
         self._last_attempt_at = now
         try:
             payload = await self._fetch_json()
             candidate = _parse_observation(payload, self._clock())
+        except UpstreamError as exc:
+            logger.warning("IMGW refresh failed; keeping cached data: %s", exc)
+            if exc.retry_after_seconds is not None:
+                self._schedule.defer(exc.retry_after_seconds)
+            self._last_refresh_failed = True
+            return
         except Exception:
             logger.warning("IMGW refresh failed; keeping cached data", exc_info=True)
             self._last_refresh_failed = True
@@ -395,12 +440,16 @@ class WeatherService:
         try:
             await asyncio.to_thread(self._store.save, observation)
         except Exception:
-            logger.exception(
-                "Failed to persist IMGW observation; keeping the valid observation in memory"
-            )
-
-    def _should_refresh(self, now: datetime) -> bool:
-        return self._last_attempt_at is None or now - self._last_attempt_at >= REFRESH_INTERVAL
+            was_available = self._storage_available is not False
+            self._set_storage_available(False)
+            if was_available:
+                logger.exception(
+                    "Failed to persist IMGW observation; keeping the valid observation in memory"
+                )
+            else:
+                logger.debug("IMGW persistence still unavailable")
+        else:
+            self._set_storage_available(True)
 
     def _snapshot(self, now: datetime) -> WeatherSnapshot:
         if self._observation is None:

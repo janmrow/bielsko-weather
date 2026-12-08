@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -23,12 +23,17 @@ BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
 class FrozenClock:
     def __init__(self, now: datetime) -> None:
         self.now = now
+        self.monotonic_value = 0.0
 
     def __call__(self) -> datetime:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.monotonic_value
+
     def advance(self, delta: timedelta) -> None:
         self.now += delta
+        self.monotonic_value += delta.total_seconds()
 
 
 class FakeFetch:
@@ -121,7 +126,9 @@ def forecast_payload(
 
 def test_valid_forecast_is_normalized_and_expired_hours_are_filtered() -> None:
     clock = FrozenClock(BASE_TIME)
-    service = ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+    )
 
     snapshot = asyncio.run(service.get_forecast())
 
@@ -144,7 +151,9 @@ def test_valid_forecast_is_normalized_and_expired_hours_are_filtered() -> None:
 
 def test_unavailable_forecast_is_honest() -> None:
     clock = FrozenClock(BASE_TIME)
-    service = ForecastService(fetch_json=FakeFetch(RuntimeError("network down")), clock=clock)
+    service = ForecastService(
+        fetch_json=FakeFetch(RuntimeError("network down")), clock=clock, monotonic=clock.monotonic
+    )
 
     snapshot = asyncio.run(service.get_forecast())
 
@@ -158,7 +167,7 @@ def test_unavailable_forecast_is_honest() -> None:
 def test_forecast_refresh_is_throttled_and_shared() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(forecast_payload(temperature=1.0), forecast_payload(temperature=2.0))
-    service = ForecastService(fetch_json=fetch, clock=clock)
+    service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_forecast())
     clock.advance(FORECAST_REFRESH_INTERVAL - timedelta(seconds=1))
@@ -175,7 +184,7 @@ def test_forecast_refresh_is_throttled_and_shared() -> None:
 def test_failed_refresh_retains_last_forecast_and_marks_it_stale() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(forecast_payload(), RuntimeError("network down"))
-    service = ForecastService(fetch_json=fetch, clock=clock)
+    service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_forecast())
     clock.advance(FORECAST_REFRESH_INTERVAL + timedelta(hours=1))
@@ -190,7 +199,9 @@ def test_failed_refresh_retains_last_forecast_and_marks_it_stale() -> None:
 
 def test_forecast_becomes_stale_after_two_hours_without_a_refresh() -> None:
     clock = FrozenClock(BASE_TIME)
-    service = ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+    )
 
     first = asyncio.run(service.get_forecast())
     clock.advance(FORECAST_FRESHNESS_THRESHOLD + timedelta(minutes=1))
@@ -216,7 +227,7 @@ def test_concurrent_forecast_requests_share_one_refresh() -> None:
             await release.wait()
             return forecast_payload()
 
-        service = ForecastService(fetch_json=fetch, clock=clock)
+        service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
         tasks = [asyncio.create_task(service.get_forecast()) for _ in range(8)]
         await started.wait()
         release.set()
@@ -234,7 +245,7 @@ def test_mismatched_arrays_are_rejected_and_old_cache_is_retained() -> None:
     broken = forecast_payload()
     broken["hourly"]["temperature_2m"].pop()
     fetch = FakeFetch(forecast_payload(temperature=1.0), broken)
-    service = ForecastService(fetch_json=fetch, clock=clock)
+    service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_forecast())
     clock.advance(FORECAST_REFRESH_INTERVAL)
@@ -249,7 +260,7 @@ def test_mismatched_arrays_are_rejected_and_old_cache_is_retained() -> None:
 def test_unit_mismatch_is_rejected() -> None:
     clock = FrozenClock(BASE_TIME)
     payload = forecast_payload(units={"temperature_2m": "°F"})
-    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
 
     snapshot = asyncio.run(service.get_forecast())
 
@@ -317,7 +328,9 @@ def test_invalid_daily_temperature_pair_becomes_null() -> None:
 
 def test_api_exposes_attribution_units_and_no_model_initialization_claim() -> None:
     clock = FrozenClock(BASE_TIME)
-    service = ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+    )
     snapshot = asyncio.run(service.get_forecast())
 
     payload = forecast_to_api(snapshot)
@@ -339,31 +352,13 @@ def test_api_exposes_attribution_units_and_no_model_initialization_claim() -> No
 def test_request_shape_is_fixed_and_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded: dict[str, Any] = {}
 
-    class FakeResponse:
-        content = b"{}"
+    async def fake_fetch(url: str, **kwargs: Any) -> dict[str, Any]:
+        recorded["url"] = url
+        recorded["params"] = kwargs["params"]
+        recorded["max_bytes"] = kwargs["max_bytes"]
+        return {"timezone": "Europe/Warsaw"}
 
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return {"timezone": "Europe/Warsaw"}
-
-    class FakeClient:
-        def __init__(self, **kwargs: Any) -> None:
-            recorded["client_kwargs"] = kwargs
-
-        async def __aenter__(self) -> FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-        async def get(self, url: str, params: dict[str, str]) -> FakeResponse:
-            recorded["url"] = url
-            recorded["params"] = params
-            return FakeResponse()
-
-    monkeypatch.setattr(forecast.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(forecast, "fetch_json", fake_fetch)
     asyncio.run(forecast.fetch_open_meteo())
 
     assert recorded["url"] == forecast.API_URL
@@ -371,42 +366,11 @@ def test_request_shape_is_fixed_and_bounded(monkeypatch: pytest.MonkeyPatch) -> 
     assert recorded["params"]["longitude"] == "19.0435"
     assert recorded["params"]["timezone"] == "Europe/Warsaw"
     assert recorded["params"]["timeformat"] == "unixtime"
-    assert recorded["params"]["forecast_days"] == "5"
+    assert recorded["params"]["forecast_days"] == "6"
+    assert recorded["params"]["forecast_hours"] == "28"
     assert recorded["params"]["hourly"] == ("temperature_2m,precipitation_probability,weather_code")
     assert "wind_speed_unit" not in recorded["params"]
-    assert recorded["client_kwargs"]["follow_redirects"] is False
-    timeout = recorded["client_kwargs"]["timeout"]
-    for part in (timeout.connect, timeout.read, timeout.write, timeout.pool):
-        assert 0 < part <= 10
-
-
-def test_oversized_forecast_response_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    class FakeResponse:
-        content = b"x" * (forecast.MAX_RESPONSE_BYTES + 1)
-
-        def raise_for_status(self) -> None:
-            return None
-
-        def json(self) -> dict[str, Any]:
-            return {}
-
-    class FakeClient:
-        def __init__(self, **kwargs: Any) -> None:
-            pass
-
-        async def __aenter__(self) -> FakeClient:
-            return self
-
-        async def __aexit__(self, *exc: Any) -> bool:
-            return False
-
-        async def get(self, url: str, params: dict[str, str]) -> FakeResponse:
-            return FakeResponse()
-
-    monkeypatch.setattr(forecast.httpx, "AsyncClient", FakeClient)
-
-    with pytest.raises(ValueError):
-        asyncio.run(forecast.fetch_open_meteo())
+    assert recorded["max_bytes"] == forecast.MAX_RESPONSE_BYTES
 
 
 def test_http_429_is_throttled_like_any_failed_attempt() -> None:
@@ -415,7 +379,7 @@ def test_http_429_is_throttled_like_any_failed_attempt() -> None:
     response = httpx.Response(429, request=request)
     error = httpx.HTTPStatusError("rate limited", request=request, response=response)
     fetch = FakeFetch(error, forecast_payload())
-    service = ForecastService(fetch_json=fetch, clock=clock)
+    service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_forecast())
     clock.advance(FORECAST_REFRESH_INTERVAL - timedelta(seconds=1))
@@ -433,7 +397,7 @@ def test_forecast_payload_is_not_mutated_by_normalization() -> None:
     clock = FrozenClock(BASE_TIME)
     payload = forecast_payload()
     original = copy.deepcopy(payload)
-    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
 
     asyncio.run(service.get_forecast())
 
@@ -442,6 +406,11 @@ def test_forecast_payload_is_not_mutated_by_normalization() -> None:
 
 def request_many(app, *paths: str) -> list[httpx.Response]:
     async def scenario() -> list[httpx.Response]:
+        for name in ("weather", "forecast"):
+            service = getattr(app.state, name, None)
+            refresh = getattr(service, "refresh", None)
+            if refresh is not None:
+                await refresh()
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             return [await client.get(path) for path in paths]
@@ -461,7 +430,9 @@ def test_forecast_remains_available_when_imgw_fails(tmp_path) -> None:
             fetch_json=FakeFetch(RuntimeError("IMGW down")),
             clock=clock,
         ),
-        ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock),
+        ForecastService(
+            fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+        ),
     )
 
     forecast_response, current_response = request_many(
@@ -493,7 +464,11 @@ def test_observations_remain_available_when_forecast_fails(tmp_path) -> None:
             ),
             clock=clock,
         ),
-        ForecastService(fetch_json=FakeFetch(RuntimeError("Open-Meteo down")), clock=clock),
+        ForecastService(
+            fetch_json=FakeFetch(RuntimeError("Open-Meteo down")),
+            clock=clock,
+            monotonic=clock.monotonic,
+        ),
     )
 
     current_response, forecast_response = request_many(
@@ -514,7 +489,7 @@ def test_spring_forward_hours_are_keyed_by_utc_instants() -> None:
         hourly_start=datetime(2026, 3, 29, 0, tzinfo=UTC),
         daily_start=datetime(2026, 3, 28, 23, tzinfo=UTC),
     )
-    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
 
     snapshot = asyncio.run(service.get_forecast())
 
@@ -540,7 +515,7 @@ def test_autumn_fold_hours_are_not_deduplicated_by_local_clock_label() -> None:
         hourly_start=datetime(2026, 10, 24, 23, tzinfo=UTC),
         daily_start=datetime(2026, 10, 24, 22, tzinfo=UTC),
     )
-    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
 
     snapshot = asyncio.run(service.get_forecast())
     first, second = snapshot.hourly[0], snapshot.hourly[1]
@@ -554,7 +529,9 @@ def test_autumn_fold_hours_are_not_deduplicated_by_local_clock_label() -> None:
 
 def test_daily_forecast_uses_local_today_not_utc_today() -> None:
     clock = FrozenClock(datetime(2026, 12, 8, 23, 30, tzinfo=UTC))
-    service = ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+    )
 
     snapshot = asyncio.run(service.get_forecast())
 
@@ -568,7 +545,9 @@ def test_daily_forecast_uses_local_today_not_utc_today() -> None:
 
 def test_malformed_json_shape_is_rejected() -> None:
     clock = FrozenClock(BASE_TIME)
-    service = ForecastService(fetch_json=FakeFetch(["not", "an", "object"]), clock=clock)
+    service = ForecastService(
+        fetch_json=FakeFetch(["not", "an", "object"]), clock=clock, monotonic=clock.monotonic
+    )
 
     snapshot = asyncio.run(service.get_forecast())
 
@@ -594,10 +573,112 @@ def test_invalid_sunrise_sunset_pair_has_no_derived_daylight() -> None:
     payload = forecast_payload()
     payload["daily"]["sunrise"] = [epoch(datetime(2026, 12, 8, 15, 0, tzinfo=UTC))] * 5
     payload["daily"]["sunset"] = [epoch(datetime(2026, 12, 8, 14, 0, tzinfo=UTC))] * 5
-    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
 
     snapshot = asyncio.run(service.get_forecast())
 
     assert snapshot.daily[0].sunrise is not None
     assert snapshot.daily[0].sunset is not None
     assert snapshot.daily[0].daylight_duration_minutes is None
+
+
+def test_fully_expired_forecast_is_unavailable_but_keeps_retrieval_time() -> None:
+    clock = FrozenClock(BASE_TIME)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+    )
+    asyncio.run(service.refresh())
+    clock.advance(timedelta(days=10))
+
+    snapshot = asyncio.run(service.snapshot())
+
+    assert snapshot.status == "unavailable"
+    assert snapshot.hourly == ()
+    assert snapshot.daily == ()
+    assert snapshot.retrieved_at == BASE_TIME
+    assert snapshot.stale_after == BASE_TIME + FORECAST_FRESHNESS_THRESHOLD
+
+
+def test_partial_forecast_keeps_the_usable_half_and_reports_coverage() -> None:
+    clock = FrozenClock(BASE_TIME + timedelta(hours=12))
+    payload = forecast_payload(
+        hourly_count=3,
+        hourly_start=datetime(2026, 12, 9, 9, tzinfo=UTC),
+        daily_count=1,
+        daily_start=datetime(2026, 12, 7, 23, tzinfo=UTC),
+    )
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+
+    snapshot = asyncio.run(service.get_forecast())
+    api = forecast_to_api(snapshot)
+
+    assert snapshot.status == "fresh"
+    assert snapshot.hourly
+    assert snapshot.daily == ()
+    assert api["coverage"]["has_hourly"] is True
+    assert api["coverage"]["has_daily"] is False
+    assert api["coverage"]["partial"] is True
+
+
+def test_daily_timestamp_must_still_be_local_midnight() -> None:
+    clock = FrozenClock(BASE_TIME)
+    payload = forecast_payload()
+    payload["daily"]["time"][0] = int(datetime(2026, 12, 8, 22, tzinfo=UTC).timestamp())
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert snapshot.status == "unavailable"
+
+
+def test_sunrise_and_sunset_must_belong_to_the_represented_local_day() -> None:
+    clock = FrozenClock(BASE_TIME)
+    payload = forecast_payload()
+    for index in range(1, 5):
+        wrong_date = date(2026, 12, 8) + timedelta(days=index + 1)
+        payload["daily"]["sunrise"][index] = int(
+            datetime.combine(wrong_date, time(6, 30), tzinfo=UTC).timestamp()
+        )
+        payload["daily"]["sunset"][index] = int(
+            datetime.combine(wrong_date, time(14, 45), tzinfo=UTC).timestamp()
+        )
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert snapshot.daily[0].sunrise is not None
+    assert snapshot.daily[0].daylight_duration_minutes == 495
+    assert snapshot.daily[1].sunrise is None
+    assert snapshot.daily[1].sunset is None
+    assert snapshot.daily[1].daylight_duration_minutes is None
+
+
+def test_six_day_request_keeps_five_local_days_through_midnight() -> None:
+    clock = FrozenClock(datetime(2026, 12, 8, 23, 30, tzinfo=UTC))
+    payload = forecast_payload(daily_count=6, daily_start=datetime(2026, 12, 7, 23, tzinfo=UTC))
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    asyncio.run(service.refresh())
+    clock.advance(timedelta(hours=1))
+
+    snapshot = asyncio.run(service.snapshot())
+
+    assert [item.date.isoformat() for item in snapshot.daily] == [
+        "2026-12-09",
+        "2026-12-10",
+        "2026-12-11",
+        "2026-12-12",
+        "2026-12-13",
+    ]
+
+
+def test_hourly_request_horizon_covers_the_cache_lifetime() -> None:
+    clock = FrozenClock(BASE_TIME)
+    payload = forecast_payload(hourly_count=28)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    asyncio.run(service.refresh())
+    clock.advance(FORECAST_FRESHNESS_THRESHOLD)
+
+    snapshot = asyncio.run(service.snapshot())
+
+    assert len(snapshot.hourly) == 24
+    assert snapshot.hourly[0].valid_at > clock.now

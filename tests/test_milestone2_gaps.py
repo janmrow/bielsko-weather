@@ -22,18 +22,24 @@ from app.storage import ObservationStore
 from app.weather import REFRESH_INTERVAL, Observation, WeatherService
 
 BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
+BASE_HOUR = BASE_TIME.replace(minute=0, second=0, microsecond=0)
 WARSAW = ZoneInfo("Europe/Warsaw")
 
 
 class FrozenClock:
     def __init__(self, now: datetime) -> None:
         self.now = now
+        self.monotonic_value = 0.0
 
     def __call__(self) -> datetime:
         return self.now
 
+    def monotonic(self) -> float:
+        return self.monotonic_value
+
     def advance(self, delta: timedelta) -> None:
         self.now += delta
+        self.monotonic_value += delta.total_seconds()
 
 
 class FakeFetch:
@@ -75,7 +81,7 @@ def forecast_payload(
     *,
     hourly_count: int = 25,
     daily_count: int = 5,
-    hourly_start: datetime = BASE_TIME,
+    hourly_start: datetime = BASE_HOUR,
 ) -> dict[str, Any]:
     hourly_times = [hourly_start + timedelta(hours=index) for index in range(hourly_count)]
     first_local_date = BASE_TIME.astimezone(WARSAW).date()
@@ -119,21 +125,37 @@ def forecast_payload(
     }
 
 
+async def warm(app: Any) -> None:
+    collector = getattr(app.state, "collector", None)
+    if collector is not None and collector.is_running:
+        return
+    for name in ("weather", "forecast"):
+        service = getattr(app.state, name, None)
+        refresh = getattr(service, "refresh", None)
+        if refresh is not None:
+            await refresh()
+
+
 async def get(app: Any, path: str) -> httpx.Response:
+    await warm(app)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         return await client.get(path)
 
 
 def offline_forecast(clock: FrozenClock) -> ForecastService:
-    return ForecastService(fetch_json=FakeFetch(RuntimeError("forecast offline")), clock=clock)
+    return ForecastService(
+        fetch_json=FakeFetch(RuntimeError("forecast offline")),
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
 
 
 def test_background_collection_and_request_refresh_share_one_upstream_budget() -> None:
     """The collector and a page request must not double the IMGW request rate."""
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload(), synop_payload(temperature="1.2", hour="17"))
-    service = WeatherService(fetch_json=fetch, clock=clock)
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     async def scenario() -> tuple[int, int, int]:
         # Background collector style refresh first.
@@ -176,25 +198,25 @@ def test_lifespan_collects_in_background_and_serves_from_the_same_cache(
             await asyncio.sleep(0)
             await asyncio.sleep(0)
             response = await get(app, "/api/weather/current")
-            task = app.state.collector._task
-            assert task is not None
-            assert not task.done()
-            return fetch.calls, response.json(), task
+            tasks = app.state.collector.tasks
+            assert tasks
+            assert not any(task.done() for task in tasks)
+            return fetch.calls, response.json(), tasks
 
-    calls, payload, task = asyncio.run(scenario())
+    calls, payload, tasks = asyncio.run(scenario())
 
     assert calls == 1
     assert payload["temperature_c"] == 0.6
     assert payload["status"] == "fresh"
-    assert task.done()
-    assert app.state.collector._task is None
+    assert all(task.done() for task in tasks)
+    assert app.state.collector.tasks == ()
 
 
 def test_forecast_collection_and_request_refresh_share_one_upstream_budget() -> None:
     """The forecast cache has its own budget, shared by the collector and requests."""
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(forecast_payload(), forecast_payload())
-    service = ForecastService(fetch_json=fetch, clock=clock)
+    service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     async def scenario() -> tuple[int, int, int]:
         await service.refresh_if_due()
@@ -215,12 +237,15 @@ def test_forecast_collection_and_request_refresh_share_one_upstream_budget() -> 
 def test_restart_restores_current_observation_and_history_through_the_app(tmp_path: Path) -> None:
     """A second process over the same database sees the observation and the history."""
     path = tmp_path / "weather.sqlite3"
+    first_clock = FrozenClock(BASE_TIME)
+    restart_clock = FrozenClock(BASE_TIME + timedelta(minutes=1))
 
     first = create_app(
         WeatherService(
             store=ObservationStore(path),
             fetch_json=FakeFetch(synop_payload()),
-            clock=FrozenClock(BASE_TIME),
+            clock=first_clock,
+            monotonic=first_clock.monotonic,
         ),
         offline_forecast(FrozenClock(BASE_TIME)),
     )
@@ -230,7 +255,8 @@ def test_restart_restores_current_observation_and_history_through_the_app(tmp_pa
         WeatherService(
             store=ObservationStore(path),
             fetch_json=FakeFetch(RuntimeError("network down")),
-            clock=FrozenClock(BASE_TIME + timedelta(minutes=1)),
+            clock=restart_clock,
+            monotonic=restart_clock.monotonic,
         ),
         offline_forecast(FrozenClock(BASE_TIME + timedelta(minutes=1))),
     )
@@ -294,13 +320,15 @@ def test_history_api_keeps_the_exact_24_hour_edge(tmp_path: Path) -> None:
             )
         )
 
+    clock = FrozenClock(BASE_TIME)
     app = create_app(
         WeatherService(
             store=store,
             fetch_json=FakeFetch(RuntimeError("not used")),
-            clock=FrozenClock(BASE_TIME),
+            clock=clock,
+            monotonic=clock.monotonic,
         ),
-        offline_forecast(FrozenClock(BASE_TIME)),
+        offline_forecast(clock),
     )
 
     payload = asyncio.run(get(app, "/api/weather/history")).json()
@@ -318,8 +346,12 @@ def test_dashboard_renders_24_hours_five_days_and_the_trend() -> None:
     """The rendered page carries the hourly strip, the trend and five range bars."""
     clock = FrozenClock(BASE_TIME)
     app = create_app(
-        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
-        ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock),
+        WeatherService(
+            fetch_json=FakeFetch(synop_payload()), clock=clock, monotonic=clock.monotonic
+        ),
+        ForecastService(
+            fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+        ),
     )
 
     page = asyncio.run(get(app, "/"))
@@ -347,7 +379,7 @@ def test_dashboard_renders_zero_measurements_as_zero_and_not_as_missing() -> Non
     )
     clock = FrozenClock(BASE_TIME)
     app = create_app(
-        WeatherService(fetch_json=FakeFetch(payload), clock=clock),
+        WeatherService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic),
         offline_forecast(clock),
     )
 
@@ -358,15 +390,20 @@ def test_dashboard_renders_zero_measurements_as_zero_and_not_as_missing() -> Non
     assert "0,0 km/h" in page.text
     assert "1000,0 hPa" in page.text
     assert "0,0 mm" in page.text
-    assert "N · 0°" in page.text
+    assert "cisza" in page.text
+    assert "N · 0°" not in page.text
 
 
 def test_forecast_api_contract_through_the_app_route() -> None:
     """The forecast endpoint exposes UTC hours, local days and the attribution."""
     clock = FrozenClock(BASE_TIME)
     app = create_app(
-        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
-        ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock),
+        WeatherService(
+            fetch_json=FakeFetch(synop_payload()), clock=clock, monotonic=clock.monotonic
+        ),
+        ForecastService(
+            fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+        ),
     )
 
     response = asyncio.run(get(app, "/api/weather/forecast"))
@@ -409,7 +446,9 @@ def test_static_assets_are_self_contained() -> None:
 
     clock = FrozenClock(BASE_TIME)
     app = create_app(
-        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        WeatherService(
+            fetch_json=FakeFetch(synop_payload()), clock=clock, monotonic=clock.monotonic
+        ),
         offline_forecast(clock),
     )
     page = asyncio.run(get(app, "/"))

@@ -1,0 +1,35 @@
+{
+  "@context": {
+    "Lista danych pomiarowych": {
+      "@id": "https://api.gios.gov.pl/pjp-api/v1/rest/data/getData"
+    },
+    "links": "https://schema.org/relatedLink",
+    "totalPages": "https://schema.org/numberOfPages"
+  },
+  "Lista danych pomiarowych": [
+    {
+      "Kod stanowiska": "SlBielKossak-PM10-1g",
+      "Data": "2026-12-08 20:00:00",
+      "Wartość": null
+    },
+    {
+      "Kod stanowiska": "SlBielKossak-PM10-1g",
+      "Data": "2026-12-08 19:00:00",
+      "Wartość": 17.9
+    },
+    {
+      "Kod stanowiska": "SlBielKossak-PM10-1g",
+      "Data": "2026-12-08 18:00:00",
+      "Wartość": 16.8
+    },
+    {
+      "Kod stanowiska": "SlBielKossak-PM10-1g",
+      "Data": "2026-12-08 17:00:00",
+      "Wartość": 17.2
+    }
+  ],
+  "links": {
+    "self": "https://api.gios.gov.pl/pjp-api/v1/rest/data/getData/5167?page=0&size=200"
+  },
+  "totalPages": 1
+}

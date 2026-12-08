@@ -171,3 +171,93 @@ def test_hourly_trend_uses_utc_timestamps_and_breaks_on_missing_temperature() ->
     assert trend.min_label == "0,0°C"
     assert trend.max_label == "5,0°C"
     assert trend.dots == ()
+
+
+def test_comparison_chart_uses_one_shared_scale_for_both_stations() -> None:
+    from app.charts import ComparisonInput, build_comparison_chart
+
+    first = ComparisonInput(
+        key="kossak",
+        label="Kossak",
+        values=(
+            (START + timedelta(hours=1), 10.0),
+            (START + timedelta(hours=2), 20.0),
+        ),
+    )
+    second = ComparisonInput(
+        key="partyz",
+        label="Partyzantów",
+        values=(
+            (START + timedelta(hours=1), 10.0),
+            (START + timedelta(hours=2), 20.0),
+        ),
+        line_style="dashed",
+        marker="square",
+    )
+
+    chart = build_comparison_chart((first, second), START, END, unit="µg/m³", label="PM10")
+
+    assert chart.has_data is True
+    assert len(chart.series) == 2
+    assert chart.series[0].segments[0].path == chart.series[1].segments[0].path
+    assert chart.series[0].min_label == "10,0 µg/m³"
+    assert chart.series[0].max_label == "20,0 µg/m³"
+    assert chart.series[1].line_style == "dashed"
+    assert chart.series[1].marker == "square"
+    assert len(chart.x_ticks) == 4
+    assert len(chart.y_ticks) == 5
+
+
+def test_comparison_chart_breaks_lines_at_gaps_and_missing_values() -> None:
+    from app.charts import ComparisonInput, build_comparison_chart
+
+    values = (
+        (START + timedelta(hours=1), 10.0),
+        (START + timedelta(hours=2), 11.0),
+        (START + timedelta(hours=3), None),
+        (START + timedelta(hours=4), 12.0),
+        (START + timedelta(hours=8), 13.0),
+    )
+    chart = build_comparison_chart(
+        (ComparisonInput(key="a", label="A", values=values),),
+        START,
+        END,
+        unit="µg/m³",
+        label="PM10",
+    )
+
+    series = chart.series[0]
+    assert series.missing_count == 1
+    assert series.gap_count == 1
+    assert len(series.segments) == 1
+    assert len(series.dots) == 2
+    assert series.observation_count == 4
+    assert series.segments[0].path.startswith("M ")
+    assert "L " in series.segments[0].path
+
+
+def test_comparison_chart_handles_a_single_point_and_empty_input() -> None:
+    from app.charts import ComparisonInput, build_comparison_chart
+
+    single = build_comparison_chart(
+        (
+            ComparisonInput(
+                key="a",
+                label="A",
+                values=((START + timedelta(hours=1), 0.0),),
+            ),
+        ),
+        START,
+        END,
+        unit="µg/m³",
+        label="PM10",
+    )
+    assert single.has_data is True
+    assert single.series[0].segments == ()
+    assert len(single.series[0].dots) == 1
+    assert single.series[0].min_label == "0,0 µg/m³"
+
+    empty = build_comparison_chart((), START, END, unit="µg/m³", label="PM10")
+    assert empty.has_data is False
+    assert empty.series == ()
+    assert "Brak zapisanych pomiarów" in empty.aria_description

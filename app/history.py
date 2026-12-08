@@ -48,13 +48,18 @@ class HistoryWindow:
     end: datetime
     observations: tuple[Observation, ...]
     coverage: HistoryCoverage
+    storage_available: bool = True
 
 
-def build_history_window(
-    observations: list[Observation] | tuple[Observation, ...],
+def build_coverage(
+    observed_at: list[datetime] | tuple[datetime, ...],
     start: datetime,
     end: datetime,
-) -> HistoryWindow:
+    *,
+    expected_interval: timedelta = NOMINAL_OBSERVATION_INTERVAL,
+    gap_threshold: timedelta = GAP_THRESHOLD,
+    storage_available: bool = True,
+) -> HistoryCoverage:
     if start.tzinfo is None or end.tzinfo is None:
         raise ValueError("History window must be timezone-aware")
     start = start.astimezone(UTC)
@@ -62,28 +67,40 @@ def build_history_window(
     if end <= start:
         raise ValueError("History window must end after it starts")
 
-    ordered = tuple(sorted(observations, key=lambda item: item.observed_at))
-    expected = max(
-        1,
-        int((end - start).total_seconds() // NOMINAL_OBSERVATION_INTERVAL.total_seconds()),
-    )
+    ordered = sorted(value.astimezone(UTC) for value in observed_at)
+    expected = max(1, int((end - start).total_seconds() // expected_interval.total_seconds()))
+    interval_minutes = int(expected_interval.total_seconds() // 60)
+
+    if not storage_available:
+        return HistoryCoverage(
+            status="empty",
+            expected_interval_minutes=interval_minutes,
+            expected_observations=expected,
+            observed_observations=0,
+            first_observed_at=None,
+            last_observed_at=None,
+            missing_at_start=True,
+            missing_at_end=True,
+            gaps=(),
+            is_complete=False,
+        )
 
     gaps: list[HistoryGap] = []
     for previous, current in zip(ordered, ordered[1:], strict=False):
-        delta = current.observed_at - previous.observed_at
-        if delta > GAP_THRESHOLD:
+        delta = current - previous
+        if delta > gap_threshold:
             gaps.append(
                 HistoryGap(
-                    start=previous.observed_at,
-                    end=current.observed_at,
+                    start=previous,
+                    end=current,
                     duration_minutes=int(delta.total_seconds() // 60),
                 )
             )
 
-    first = ordered[0].observed_at if ordered else None
-    last = ordered[-1].observed_at if ordered else None
-    missing_at_start = first is None or first - start > GAP_THRESHOLD
-    missing_at_end = last is None or end - last > GAP_THRESHOLD
+    first = ordered[0] if ordered else None
+    last = ordered[-1] if ordered else None
+    missing_at_start = first is None or first - start > gap_threshold
+    missing_at_end = last is None or end - last > gap_threshold
 
     is_complete = (
         len(ordered) >= expected and not missing_at_start and not missing_at_end and not gaps
@@ -95,9 +112,9 @@ def build_history_window(
     else:
         status = "partial"
 
-    coverage = HistoryCoverage(
+    return HistoryCoverage(
         status=status,
-        expected_interval_minutes=int(NOMINAL_OBSERVATION_INTERVAL.total_seconds() // 60),
+        expected_interval_minutes=interval_minutes,
         expected_observations=expected,
         observed_observations=len(ordered),
         first_observed_at=first,
@@ -107,7 +124,36 @@ def build_history_window(
         gaps=tuple(gaps),
         is_complete=is_complete,
     )
-    return HistoryWindow(start=start, end=end, observations=ordered, coverage=coverage)
+
+
+def build_history_window(
+    observations: list[Observation] | tuple[Observation, ...],
+    start: datetime,
+    end: datetime,
+    *,
+    storage_available: bool = True,
+) -> HistoryWindow:
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("History window must be timezone-aware")
+    start = start.astimezone(UTC)
+    end = end.astimezone(UTC)
+    if end <= start:
+        raise ValueError("History window must end after it starts")
+
+    ordered = tuple(sorted(observations, key=lambda item: item.observed_at))
+    coverage = build_coverage(
+        [item.observed_at for item in ordered],
+        start,
+        end,
+        storage_available=storage_available,
+    )
+    return HistoryWindow(
+        start=start,
+        end=end,
+        observations=ordered,
+        coverage=coverage,
+        storage_available=storage_available,
+    )
 
 
 def _utc_iso(value: datetime) -> str:
@@ -140,6 +186,7 @@ def history_to_api(window: HistoryWindow) -> dict[str, Any]:
         "source": {"name": SOURCE_NAME, "url": SOURCE_URL},
         "timezone": "Europe/Warsaw",
         "units": UNITS,
+        "storage": {"status": "ok" if window.storage_available else "unavailable"},
         "window": {
             "start": _utc_iso(window.start),
             "end": _utc_iso(window.end),
