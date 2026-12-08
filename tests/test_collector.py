@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.collector import ObservationCollector
+from app.collector import WeatherCollector
 from app.main import _lifespan
 
 
@@ -30,14 +30,32 @@ class BrokenService:
 def test_run_once_collects_without_a_visitor_request() -> None:
     service = CountingService()
 
-    asyncio.run(ObservationCollector(service).run_once())
+    asyncio.run(WeatherCollector(service).run_once())
 
     assert service.calls == 1
 
 
+def test_run_once_also_refreshes_the_forecast() -> None:
+    service = CountingService()
+
+    class FakeForecast:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def refresh_if_due(self) -> None:
+            self.calls += 1
+
+    forecast = FakeForecast()
+
+    asyncio.run(WeatherCollector(service, forecast).run_once())
+
+    assert service.calls == 1
+    assert forecast.calls == 1
+
+
 def test_run_once_swallows_upstream_failures(caplog: pytest.LogCaptureFixture) -> None:
     async def scenario() -> None:
-        await ObservationCollector(BrokenService()).run_once()
+        await WeatherCollector(BrokenService()).run_once()
 
     asyncio.run(scenario())
 
@@ -47,7 +65,7 @@ def test_run_once_swallows_upstream_failures(caplog: pytest.LogCaptureFixture) -
 def test_start_is_idempotent_and_stop_cancels_cleanly() -> None:
     async def scenario() -> None:
         service = CountingService(threshold=2)
-        collector = ObservationCollector(service, interval=timedelta(0))
+        collector = WeatherCollector(service, interval=timedelta(0))
 
         first = collector.start()
         second = collector.start()
@@ -65,7 +83,7 @@ def test_start_is_idempotent_and_stop_cancels_cleanly() -> None:
 
 def test_stop_before_start_is_a_noop() -> None:
     async def scenario() -> None:
-        collector = ObservationCollector(CountingService())
+        collector = WeatherCollector(CountingService())
         await collector.stop()
         assert collector._task is None
 
@@ -86,9 +104,17 @@ def test_lifespan_starts_and_stops_the_collector() -> None:
             self.calls += 1
             self.collected.set()
 
+    class FakeForecastService:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def refresh_if_due(self) -> None:
+            self.calls += 1
+
     async def scenario() -> None:
         weather = FakeWeatherService()
-        app = SimpleNamespace(state=SimpleNamespace(weather=weather))
+        forecast = FakeForecastService()
+        app = SimpleNamespace(state=SimpleNamespace(weather=weather, forecast=forecast))
 
         async with _lifespan(app):
             await weather.collected.wait()
@@ -97,6 +123,7 @@ def test_lifespan_starts_and_stops_the_collector() -> None:
 
         assert weather.started is True
         assert weather.calls >= 1
+        assert forecast.calls >= 1
         assert collector._task is None
 
     asyncio.run(scenario())
