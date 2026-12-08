@@ -289,11 +289,14 @@
           </details>
           {% else %}
           <div class="empty-state">
-            <p class="empty-title">{{ history.coverage_label }}</p>
+            <p class="empty-title">{{ history.empty_title }}</p>
+            {% if history.has_history %}
+            <p class="coverage coverage--{{ history.coverage_status }}">{{ history.coverage_label }}</p>
+            {% endif %}
             {% for note in history.coverage_notes %}
             <p>{{ note }}</p>
             {% endfor %}
-            <p class="empty-hint">Zbieranie odbywa się automatycznie co około 10 minut, także bez odwiedzin strony.</p>
+            <p class="empty-hint">{{ history.empty_hint }}</p>
           </div>
           {% endif %}
         </section>
@@ -331,7 +334,7 @@
             <figcaption>{{ sun.progress_label }}</figcaption>
           </figure>
           {% endif %}
-          <p class="source-note">{{ sun.note }}</p>
+          <p class="source-note">{{ sun.note }}{% if forecast.retrieved_display %} Prognoza pobrana {{ forecast.retrieved_display }}.{% endif %}</p>
         </section>
       </div>
 
@@ -442,6 +445,12 @@
           </li>
           {% endfor %}
         </ol>
+        <p class="forecast-meta">
+          {% if forecast.retrieved_display %}
+          Prognoza pobrana <time datetime="{{ forecast.retrieved_iso }}">{{ forecast.retrieved_display }}</time>.
+          {% endif %}
+          Dane modelowe, nie pomiar IMGW.
+        </p>
         <p class="source-note">Skala temperatur jest wspólna dla wszystkich dni. Prognoza nie jest pomiarem.</p>
         {% else %}
         <div class="empty-state">

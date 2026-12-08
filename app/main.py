@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -89,14 +90,20 @@ def create_app(
 
         service: WeatherService = request.app.state.weather
         forecast_service: ForecastService = request.app.state.forecast
-        now = service.now()
-        start = now - HISTORY_WINDOW
-
-        weather, observations, forecast = await asyncio.gather(
-            service.get_current(),
-            read_history(service, start, now),
-            forecast_service.get_forecast(),
-        )
+        forecast_task = asyncio.create_task(forecast_service.get_forecast())
+        try:
+            # Finish the observation refresh before reading history, so the
+            # current card and the chart always describe the same persisted data.
+            weather = await service.get_current()
+            now = service.now()
+            start = now - HISTORY_WINDOW
+            observations = await read_history(service, start, now)
+            forecast = await forecast_task
+        finally:
+            if not forecast_task.done():
+                forecast_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await forecast_task
         window = build_history_window(observations, start, now)
         context = build_dashboard_context(
             weather=weather,

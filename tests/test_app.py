@@ -502,3 +502,47 @@ def test_history_storage_failure_does_not_break_dashboard(caplog) -> None:
     assert "Historia jest jeszcze zbierana" in page.text
     assert "secret disk detail" not in page.text
     assert "History query failed" in caplog.text
+
+
+def test_first_dashboard_load_includes_the_new_observation_in_history(tmp_path) -> None:
+    store = ObservationStore(tmp_path / "weather.sqlite3")
+    clock = FrozenClock(BASE_TIME)
+    app = create_app(
+        WeatherService(store=store, fetch_json=FakeFetch(synop_payload()), clock=clock),
+        StaticForecastService(static_forecast_snapshot()),
+    )
+
+    page = asyncio.run(request_many(app, "/"))[0]
+
+    assert "Pokrycie: 1 z ok. 24 pomiarów" in page.text
+    assert 'class="chart-dot"' in page.text
+    assert "Dane wykresu" in page.text
+
+
+def test_history_metric_without_valid_values_is_explained(tmp_path) -> None:
+    payload = synop_payload()
+    payload.pop("wilgotnosc_wzgledna")
+    clock = FrozenClock(BASE_TIME)
+    app = create_app(
+        WeatherService(fetch_json=FakeFetch(payload), clock=clock),
+        StaticForecastService(static_forecast_snapshot()),
+    )
+
+    page = asyncio.run(request_many(app, "/?metric=humidity"))[0]
+
+    assert "Brak poprawnych pomiarów dla wybranej metryki" in page.text
+    assert "Historia jest jeszcze zbierana" not in page.text
+    assert "Inne metryki mogą być dostępne" in page.text
+
+
+def test_dashboard_shows_retrieval_time_in_daily_and_sun_cards() -> None:
+    clock = FrozenClock(BASE_TIME)
+    app = create_app(
+        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        StaticForecastService(static_forecast_snapshot()),
+    )
+
+    page = asyncio.run(request_many(app, "/"))[0]
+
+    assert page.text.count("Prognoza pobrana") >= 3
+    assert "Prognoza pobrana 8 grudnia 2026, 18:05" in page.text

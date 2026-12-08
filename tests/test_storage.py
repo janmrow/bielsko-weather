@@ -163,3 +163,37 @@ def test_from_env_uses_configured_path(tmp_path, monkeypatch: pytest.MonkeyPatch
 
     assert configured.exists()
     assert store.latest() is not None
+
+
+def test_history_limit_keeps_the_newest_rows(tmp_path: Path) -> None:
+    from app.storage import MAX_HISTORY_ROWS
+
+    store = ObservationStore(tmp_path / "weather.sqlite3")
+    start = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    for index in range(MAX_HISTORY_ROWS + 5):
+        observed_at = start + timedelta(minutes=index)
+        store.save(
+            observation(
+                observed_at=observed_at,
+                fetched_at=observed_at + timedelta(minutes=5),
+                temperature_c=1.0,
+            )
+        )
+
+    history = store.history(start, start + timedelta(hours=24))
+
+    assert len(history) == MAX_HISTORY_ROWS
+    assert history[0].observed_at == start + timedelta(minutes=5)
+    assert history[-1].observed_at == start + timedelta(minutes=MAX_HISTORY_ROWS + 4)
+
+
+def test_epoch_conversion_round_trips_before_epoch(tmp_path: Path) -> None:
+    observed_at = datetime(1969, 12, 31, 23, 59, 59, 500000, tzinfo=UTC)
+    store = ObservationStore(tmp_path / "weather.sqlite3")
+    store.save(observation(observed_at=observed_at, fetched_at=observed_at))
+
+    latest = store.latest()
+
+    assert latest is not None
+    assert latest.observed_at == observed_at
+    assert latest.fetched_at == observed_at

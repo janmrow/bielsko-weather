@@ -237,7 +237,7 @@ def test_history_view_has_honest_empty_and_complete_states() -> None:
 
     assert complete["has_data"] is True
     assert complete["coverage_status"] == "complete"
-    assert "Pełne pokrycie" in complete["coverage_label"]
+    assert complete["coverage_label"] == "Pełne pokrycie ostatnich 24 godzin."
     assert complete["min_label"] == "0,0°C"
     assert complete["max_label"] == "23,0°C"
 
