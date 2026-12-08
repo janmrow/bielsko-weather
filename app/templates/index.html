@@ -4,67 +4,468 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Aktualna temperatura powietrza w Bielsku-Białej ze stacji synoptycznej IMGW-PIB.">
+  <meta name="description" content="Aktualne pomiary IMGW-PIB, historia obserwacji i prognoza modelowa dla Bielska-Białej.">
   <title>Bielsko Weather — pogoda w Bielsku-Białej</title>
   <link rel="icon" href="{{ url_for('static', path='favicon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', path='styles.css') }}">
 </head>
 <body>
+  <a class="skip-link" href="#main">Przejdź do treści</a>
+
+  <svg class="svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-sun" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+        <circle cx="12" cy="12" r="4"/>
+        <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4"/>
+      </g>
+    </symbol>
+    <symbol id="icon-cloud" viewBox="0 0 24 24">
+      <path d="M6.5 18h11a3.5 3.5 0 0 0 .4-6.98A5.5 5.5 0 0 0 7.1 9.9 3.8 3.8 0 0 0 6.5 18Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="weather-clear" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+        <circle cx="12" cy="12" r="4.3"/>
+        <path d="M12 2.2v2.1M12 19.7v2.1M2.2 12h2.1M19.7 12h2.1M5.2 5.2l1.5 1.5M17.3 17.3l1.5 1.5M18.8 5.2l-1.5 1.5M6.7 17.3l-1.5 1.5"/>
+      </g>
+    </symbol>
+    <symbol id="weather-mostly-clear" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <circle cx="9" cy="8.5" r="3.1"/>
+        <path d="M9 2.8v1.4M9 12.8v1.4M3.3 8.5h1.4M13.3 8.5h1.4M4.9 4.4l1 1M12.1 11.6l1 1M13.1 4.4l-1 1M5.9 11.6l-1 1"/>
+        <path d="M8 18.5h9.3a2.9 2.9 0 0 0 .3-5.8 4.6 4.6 0 0 0-8.9-.9A3.2 3.2 0 0 0 8 18.5Z"/>
+      </g>
+    </symbol>
+    <symbol id="weather-partly-cloudy" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <circle cx="8.2" cy="8" r="2.8"/>
+        <path d="M8.2 3.2v1.3M8.2 11.5v1.3M3.4 8h1.3M11.7 8h1.3M4.8 4.6l.9.9M10.7 10.5l.9.9M11.6 4.6l-.9.9M5.7 10.5l-.9.9"/>
+        <path d="M8.2 19h9.1a2.9 2.9 0 0 0 .3-5.8 4.5 4.5 0 0 0-8.7-.9A3.2 3.2 0 0 0 8.2 19Z"/>
+      </g>
+    </symbol>
+    <symbol id="weather-overcast" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 14.2h7.5a2.8 2.8 0 0 0 .3-5.6 4.4 4.4 0 0 0-8.4-.8A3.1 3.1 0 0 0 4 14.2Z"/>
+        <path d="M9.5 19.5h8.6a2.9 2.9 0 0 0 .3-5.8 4.5 4.5 0 0 0-8.7-.9 3.2 3.2 0 0 0-.2 6.7Z"/>
+      </g>
+    </symbol>
+    <symbol id="weather-fog" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M6.5 15.5h11a3.4 3.4 0 0 0 .4-6.78A5.4 5.4 0 0 0 7.2 7.5 3.7 3.7 0 0 0 6.5 15.5Z"/>
+        <path d="M4 19h7M13 19h7M6 21.5h12"/>
+      </g>
+    </symbol>
+    <symbol id="weather-drizzle" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M6.5 15h11a3.5 3.5 0 0 0 .4-6.98A5.5 5.5 0 0 0 7.1 6.9 3.8 3.8 0 0 0 6.5 15Z"/>
+        <path d="M9 18.6l-.7 1.6M13.2 18.6l-.7 1.6M17.4 18.6l-.7 1.6"/>
+      </g>
+    </symbol>
+    <symbol id="weather-rain" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-6.98A5.5 5.5 0 0 0 7.1 6.4 3.8 3.8 0 0 0 6.5 14.5Z"/>
+        <path d="M8.4 17.2l-1 3M12.3 17.2l-1 3M16.2 17.2l-1 3"/>
+      </g>
+    </symbol>
+    <symbol id="weather-snow" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-6.98A5.5 5.5 0 0 0 7.1 6.4 3.8 3.8 0 0 0 6.5 14.5Z"/>
+        <path d="M9 17.5v3.4M7.6 18.2l2.8 1.9M10.4 18.2l-2.8 1.9M15 17.5v3.4M13.6 18.2l2.8 1.9M16.4 18.2l-2.8 1.9"/>
+      </g>
+    </symbol>
+    <symbol id="weather-sleet" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-6.98A5.5 5.5 0 0 0 7.1 6.4 3.8 3.8 0 0 0 6.5 14.5Z"/>
+        <path d="M9.2 17.2l-1 3M15.5 17.4v3.2M14.2 18.1l2.6 1.8M16.8 18.1l-2.6 1.8"/>
+      </g>
+    </symbol>
+    <symbol id="weather-storm" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M6.5 14.5h11a3.5 3.5 0 0 0 .4-6.98A5.5 5.5 0 0 0 7.1 6.4 3.8 3.8 0 0 0 6.5 14.5Z"/>
+        <path d="M13 16.2l-3 4.7h3l-1.3 3.3 4.3-5.5h-3l1.6-2.5"/>
+      </g>
+    </symbol>
+    <symbol id="weather-unknown" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9.2" stroke-dasharray="2.5 3"/>
+        <path d="M9.7 9.2a2.4 2.4 0 1 1 3.4 2.2c-.8.4-1.1 1-1.1 1.9"/>
+        <circle cx="12" cy="16.8" r=".8" fill="currentColor" stroke="none"/>
+      </g>
+    </symbol>
+    <symbol id="icon-humidity" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.2s5.8 6.7 5.8 10.5a5.8 5.8 0 0 1-11.6 0C6.2 9.9 12 3.2 12 3.2Z"/>
+        <path d="M9.4 14.2a2.6 2.6 0 0 0 2.6 2.4"/>
+      </g>
+    </symbol>
+    <symbol id="icon-wind" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+        <path d="M3 8h10.2a2.4 2.4 0 1 0-2.4-2.4"/>
+        <path d="M3 12h14.8a2.2 2.2 0 1 1-2.2 2.2"/>
+        <path d="M3 16h8.5"/>
+      </g>
+    </symbol>
+    <symbol id="icon-pressure" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 16.2a8 8 0 1 1 16 0"/>
+        <path d="M12 16.2l3.8-4.7"/>
+        <circle cx="12" cy="16.2" r="1.4" fill="currentColor" stroke="none"/>
+        <path d="M5.3 16.2h1.4M17.3 16.2h1.4M7.2 10.3l1 1M16.8 10.3l-1 1"/>
+      </g>
+    </symbol>
+    <symbol id="icon-precipitation" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M6.8 12.5h10.4a3.3 3.3 0 0 0 .4-6.58A5.2 5.2 0 0 0 7.4 4.6 3.6 3.6 0 0 0 6.8 12.5Z"/>
+        <path d="M8.5 15.5l-.9 3M12 15.5l-.9 3M15.5 15.5l-.9 3"/>
+      </g>
+    </symbol>
+    <symbol id="icon-sunrise" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 19h18"/>
+        <path d="M7 15a5 5 0 0 1 10 0"/>
+        <path d="M12 9V3.5M9.3 5.8L12 3.1l2.7 2.7"/>
+      </g>
+    </symbol>
+    <symbol id="icon-sunset" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 19h18"/>
+        <path d="M7 15a5 5 0 0 1 10 0"/>
+        <path d="M12 3.5V9M9.3 6.2L12 8.9l2.7-2.7"/>
+      </g>
+    </symbol>
+    <symbol id="icon-location" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 21s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/>
+        <circle cx="12" cy="9" r="2.4"/>
+      </g>
+    </symbol>
+  </svg>
+
   <div class="page">
     <header class="site-header">
-      <div>
-        <p class="brand">Bielsko Weather</p>
-        <p class="tagline">Pogoda w Bielsku-Białej</p>
-      </div>
-      <p class="place">Bielsko-Biała</p>
+      <a class="brand" href="/" aria-label="Bielsko Weather — strona główna">
+        <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#icon-sun"></use></svg></span>
+        <span>Bielsko Weather</span>
+      </a>
+      <p class="place"><svg class="icon icon--small" aria-hidden="true"><use href="#icon-location"></use></svg> Bielsko-Biała</p>
     </header>
 
-    <main>
-      <article class="weather-card" aria-labelledby="station-name">
-        <div class="card-top">
+    <main id="main" class="dashboard">
+      <section class="card current-card" aria-labelledby="current-heading">
+        <div class="card-head">
           <div>
-            <p class="eyebrow">IMGW-PIB · stacja synoptyczna {{ weather.station_id }}</p>
-            <h1 id="station-name">{{ weather.station_name }}</h1>
+            <p class="eyebrow">IMGW-PIB · stacja synoptyczna {{ current.station_id }}</p>
+            <h1 id="current-heading">{{ current.station_name }}</h1>
           </div>
-          <p class="status status--{{ weather.status }}">
+          <p class="status status--{{ current.status }}">
             <span class="status-dot" aria-hidden="true"></span>
-            {{ status_label }}
+            {{ current.status_label }}
           </p>
         </div>
 
-        <div class="reading">
-          <p class="temperature{% if weather.status == 'unavailable' %} temperature--empty{% endif %}"{% if weather.status == 'unavailable' %} aria-label="Brak danych"{% endif %}>{{ temperature_display }}</p>
-          <p class="reading-label">temperatura powietrza</p>
+        <div class="current-main">
+          <div class="current-reading">
+            {% if current.has_observation %}
+            <p class="temperature" aria-hidden="true">
+              <span class="temperature-value">{{ current.temperature_value }}</span>
+              <span class="temperature-unit">°C</span>
+            </p>
+            <p class="sr-only">{{ current.temperature_aria }}</p>
+            {% else %}
+            <p class="temperature-missing" aria-hidden="true">Brak danych</p>
+            <p class="sr-only">Brak temperatury</p>
+            {% endif %}
+            <p class="reading-label">temperatura powietrza</p>
+          </div>
+          <div class="current-meta">
+            <p class="status-detail">{{ current.status_detail }}</p>
+            {% if current.has_observation %}
+            <dl class="meta-list">
+              <div>
+                <dt>Pomiar</dt>
+                <dd><time datetime="{{ current.observed_iso }}">{{ current.observed_display }}</time></dd>
+              </div>
+              <div>
+                <dt>{{ current.fetch_label }}</dt>
+                <dd><time datetime="{{ current.fetched_iso }}">{{ current.fetched_display }}</time></dd>
+              </div>
+            </dl>
+            {% endif %}
+          </div>
         </div>
 
-        <p class="status-detail">{{ status_detail }}</p>
-
-        {% if weather.observed_at %}
-        <dl class="details">
-          <div>
-            <dt>Pomiar</dt>
-            <dd><time datetime="{{ observed_iso }}">{{ observed_display }}</time></dd>
+        <dl class="current-widgets">
+          {% for widget in current.widgets %}
+          <div class="widget{% if not widget.available %} widget--missing{% endif %}">
+            <dt>
+              <svg class="icon icon--small" aria-hidden="true"><use href="#icon-{{ widget.icon }}"></use></svg>
+              <span>{{ widget.label }}</span>
+            </dt>
+            <dd>
+              <span class="widget-value">{{ widget.value }}</span>
+              <span class="widget-note">{{ widget.note }}</span>
+            </dd>
           </div>
-          <div>
-            <dt>{{ fetch_label }}</dt>
-            <dd><time datetime="{{ fetched_iso }}">{{ fetched_display }}</time></dd>
-          </div>
+          {% endfor %}
         </dl>
+      </section>
+
+      <div class="dashboard-row">
+        <section class="card history-card" aria-labelledby="history-heading">
+          <div class="card-head card-head--wrap">
+            <div>
+              <p class="eyebrow">Ostatnie 24 godziny · IMGW-PIB</p>
+              <h2 id="history-heading">Historia pomiarów</h2>
+            </div>
+            <nav class="metric-switcher" aria-label="Metryka wykresu">
+              {% for metric in history.metrics %}
+              <a href="/?metric={{ metric.key }}" class="metric-option{% if metric.active %} is-active{% endif %}"{% if metric.active %} aria-current="page"{% endif %}>{{ metric.label }}</a>
+              {% endfor %}
+            </nav>
+          </div>
+
+          {% if history.has_data %}
+          <div class="chart-stats" aria-label="Zaobserwowane wartości skrajne">
+            <div><span>Zaobserwowane minimum</span><strong>{{ history.min_label }}</strong></div>
+            <div><span>Zaobserwowane maksimum</span><strong>{{ history.max_label }}</strong></div>
+          </div>
+
+          <figure class="history-figure">
+            <svg class="history-chart" viewBox="0 0 {{ history.chart.width }} {{ history.chart.height }}" role="img" aria-labelledby="history-chart-title history-chart-desc">
+              <title id="history-chart-title">Wykres: {{ history.metric_title }}, ostatnie 24 godziny</title>
+              <desc id="history-chart-desc">{{ history.chart.aria_description }}</desc>
+              <text class="chart-unit" x="{{ history.chart.left }}" y="{{ history.chart.top - 4 }}" text-anchor="start">{{ history.metric_unit }}</text>
+              <g class="chart-grid">
+                {% for tick in history.chart.y_ticks %}
+                <line x1="{{ history.chart.left }}" x2="{{ history.chart.width - history.chart.right }}" y1="{{ tick.position }}" y2="{{ tick.position }}"/>
+                <text x="{{ history.chart.left - 8 }}" y="{{ tick.position + 4 }}" text-anchor="end">{{ tick.label }}</text>
+                {% endfor %}
+              </g>
+              <line class="chart-axis" x1="{{ history.chart.left }}" x2="{{ history.chart.left }}" y1="{{ history.chart.top }}" y2="{{ history.chart.height - history.chart.bottom }}"/>
+              <line class="chart-axis" x1="{{ history.chart.left }}" x2="{{ history.chart.width - history.chart.right }}" y1="{{ history.chart.height - history.chart.bottom }}" y2="{{ history.chart.height - history.chart.bottom }}"/>
+              {% for segment in history.chart.segments %}
+              <path class="chart-area" d="{{ segment.area_path }}"/>
+              {% endfor %}
+              {% for segment in history.chart.segments %}
+              <path class="chart-line" d="{{ segment.path }}"/>
+              {% endfor %}
+              {% for dot in history.chart.dots %}
+              <circle class="chart-dot" cx="{{ dot.x }}" cy="{{ dot.y }}" r="3.6"/>
+              {% endfor %}
+              <g class="chart-x-labels">
+                {% for tick in history.chart.x_ticks %}
+                <text x="{{ tick.position }}" y="{{ history.chart.height - 10 }}" text-anchor="{{ tick.anchor }}">{{ tick.label }}</text>
+                {% endfor %}
+              </g>
+            </svg>
+            <figcaption>
+              <span>{{ history.window_label }}</span>
+              <span>{{ history.metric_title }} · {{ history.metric_unit }} · czas lokalny</span>
+            </figcaption>
+          </figure>
+
+          <p class="coverage coverage--{{ history.coverage_status }}">{{ history.coverage_label }}</p>
+          {% for note in history.coverage_notes %}
+          <p class="coverage-note">{{ note }}</p>
+          {% endfor %}
+
+          <details class="chart-data">
+            <summary>Dane wykresu</summary>
+            <div class="table-wrap">
+              <table>
+                <caption>Pomiary {{ history.metric_title|lower }} w ostatnich 24 godzinach</caption>
+                <thead>
+                  <tr><th scope="col">Czas</th><th scope="col">Wartość</th></tr>
+                </thead>
+                <tbody>
+                  {% for record in history.records %}
+                  <tr>
+                    <td><time datetime="{{ record.iso }}">{{ record.date }}, {{ record.time }}</time></td>
+                    <td{% if record.missing %} class="is-missing"{% endif %}>{{ record.value }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </details>
+          {% else %}
+          <div class="empty-state">
+            <p class="empty-title">{{ history.coverage_label }}</p>
+            {% for note in history.coverage_notes %}
+            <p>{{ note }}</p>
+            {% endfor %}
+            <p class="empty-hint">Zbieranie odbywa się automatycznie co około 10 minut, także bez odwiedzin strony.</p>
+          </div>
+          {% endif %}
+        </section>
+
+        <section class="card sun-card" aria-labelledby="sun-heading">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">Dane modelowe · Open-Meteo</p>
+              <h2 id="sun-heading">Słońce</h2>
+            </div>
+          </div>
+          <p class="sun-day">{{ sun.day_label }}, {{ sun.date_label }}</p>
+          <div class="sun-times">
+            <div class="sun-time">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sunrise"></use></svg>
+              <span>Wschód</span>
+              <strong>{{ sun.sunrise }}</strong>
+            </div>
+            <div class="sun-time">
+              <svg class="icon" aria-hidden="true"><use href="#icon-sunset"></use></svg>
+              <span>Zachód</span>
+              <strong>{{ sun.sunset }}</strong>
+            </div>
+          </div>
+          <p class="sun-daylight">Długość dnia <strong>{{ sun.daylight }}</strong></p>
+          {% if sun.available and sun.progress_pct is not none %}
+          <figure class="sun-path-figure">
+            <svg class="sun-path" viewBox="0 0 240 120" role="img" aria-labelledby="sun-path-title sun-path-desc">
+              <title id="sun-path-title">Droga słońca</title>
+              <desc id="sun-path-desc">{{ sun.path_description }}</desc>
+              <path class="sun-path-arc" d="M20 100 Q120 -10 220 100"/>
+              <line class="sun-path-horizon" x1="8" y1="100" x2="232" y2="100"/>
+              <circle class="sun-path-dot" cx="{{ sun.sun_x }}" cy="{{ sun.sun_y }}" r="6"/>
+            </svg>
+            <figcaption>{{ sun.progress_label }}</figcaption>
+          </figure>
+          {% endif %}
+          <p class="source-note">{{ sun.note }}</p>
+        </section>
+      </div>
+
+      <section class="card hourly-card" aria-labelledby="hourly-heading">
+        <div class="card-head card-head--wrap">
+          <div>
+            <p class="eyebrow">Prognoza modelowa · Open-Meteo · nie jest pomiarem</p>
+            <h2 id="hourly-heading">Najbliższe 24 godziny</h2>
+          </div>
+          <p class="status status--{{ forecast.status }}">
+            <span class="status-dot" aria-hidden="true"></span>
+            {{ forecast.status_label }}
+          </p>
+        </div>
+
+        {% if forecast.has_hourly %}
+        <p class="forecast-detail">{{ forecast.detail }}</p>
+        <div class="hourly-scroll" tabindex="0" role="region" aria-label="Prognoza godzinowa, przewiń w poziomie">
+          <ol class="hourly-strip">
+            {% for hour in forecast.hourly %}
+            <li class="hour" aria-label="{{ hour.aria_label }}">
+              <time datetime="{{ hour.iso }}">{{ hour.time }}</time>
+              <span class="weather-icon-wrap" aria-hidden="true">
+                <svg class="weather-icon"><use href="#weather-{{ hour.icon }}"></use></svg>
+              </span>
+              <span class="hour-temp">{{ hour.temperature }}</span>
+              <span class="hour-precip{% if hour.probability == '—' %} is-missing{% endif %}">
+                <svg class="icon icon--tiny" aria-hidden="true"><use href="#icon-precipitation"></use></svg>
+                {{ hour.probability }}
+              </span>
+            </li>
+            {% endfor %}
+          </ol>
+        </div>
+
+        {% if forecast.trend.has_data %}
+        <figure class="trend-figure">
+          <svg class="trend-chart" viewBox="0 0 {{ forecast.trend.width }} {{ forecast.trend.height }}" role="img" aria-labelledby="trend-title trend-desc">
+            <title id="trend-title">Trend temperatury w prognozie godzinowej</title>
+            <desc id="trend-desc">{{ forecast.trend.aria_description }}</desc>
+            {% for segment in forecast.trend.segments %}
+            <path class="chart-area" d="{{ segment.area_path }}"/>
+            {% endfor %}
+            {% for segment in forecast.trend.segments %}
+            <path class="chart-line" d="{{ segment.path }}"/>
+            {% endfor %}
+            {% for dot in forecast.trend.dots %}
+            <circle class="chart-dot" cx="{{ dot.x }}" cy="{{ dot.y }}" r="3.2"/>
+            {% endfor %}
+          </svg>
+          <figcaption>Trend temperatury · min. {{ forecast.trend.min_label }} · maks. {{ forecast.trend.max_label }}</figcaption>
+        </figure>
         {% endif %}
-      </article>
+
+        <p class="forecast-meta">
+          {% if forecast.retrieved_display %}
+          Pobrano: <time datetime="{{ forecast.retrieved_iso }}">{{ forecast.retrieved_display }}</time>.
+          {% endif %}
+          {% if forecast.stale_after_display %}
+          <span>Ważna do: <time datetime="{{ forecast.stale_after_iso }}">{{ forecast.stale_after_display }}</time>.</span>
+          {% endif %}
+          Prognoza pochodzi z modeli Open-Meteo i nie jest pomiarem IMGW.
+        </p>
+        {% else %}
+        <div class="empty-state">
+          <p class="empty-title">{{ forecast.detail }}</p>
+          <p>Spróbuj ponownie później.</p>
+        </div>
+        {% endif %}
+      </section>
+
+      <section class="card daily-card" aria-labelledby="daily-heading">
+        <div class="card-head card-head--wrap">
+          <div>
+            <p class="eyebrow">Prognoza modelowa · Open-Meteo</p>
+            <h2 id="daily-heading">Prognoza 5-dniowa</h2>
+          </div>
+          {% if forecast.is_stale %}
+          <p class="status status--stale"><span class="status-dot" aria-hidden="true"></span> Nieaktualna</p>
+          {% endif %}
+        </div>
+
+        {% if forecast.has_daily %}
+        <ol class="daily-list">
+          {% for day in forecast.daily %}
+          <li class="day" aria-label="{{ day.aria_label }}">
+            <div class="day-name">
+              <span>{{ day.day_label }}</span>
+              <time datetime="{{ day.date }}">{{ day.date_label }}</time>
+            </div>
+            <span class="weather-icon-wrap weather-icon-wrap--small" aria-hidden="true">
+              <svg class="weather-icon"><use href="#weather-{{ day.icon }}"></use></svg>
+            </span>
+            <span class="day-condition">{{ day.condition }}</span>
+            <span class="day-precip">
+              <svg class="icon icon--tiny" aria-hidden="true"><use href="#icon-precipitation"></use></svg>
+              {{ day.probability }}
+            </span>
+            <div class="day-range">
+              <span class="day-temp day-temp--min">{{ day.temperature_min }}</span>
+              <span class="range-track" aria-hidden="true">
+                {% if day.range_left is not none %}
+                <span class="range-fill" style="left: {{ day.range_left }}%; width: {{ day.range_width }}%"></span>
+                {% endif %}
+              </span>
+              <span class="day-temp day-temp--max">{{ day.temperature_max }}</span>
+            </div>
+          </li>
+          {% endfor %}
+        </ol>
+        <p class="source-note">Skala temperatur jest wspólna dla wszystkich dni. Prognoza nie jest pomiarem.</p>
+        {% else %}
+        <div class="empty-state">
+          <p class="empty-title">Prognoza dzienna jest niedostępna.</p>
+          <p>Spróbuj ponownie później.</p>
+        </div>
+        {% endif %}
+      </section>
     </main>
 
     <footer class="site-footer">
-      <p class="footer-brand">Bielsko Weather</p>
-      <p>Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.</p>
-      <p>Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.</p>
-      <p class="footer-meta">
-        <a href="{{ source_home_url }}" rel="noreferrer">danepubliczne.imgw.pl</a>
-        <span aria-hidden="true">·</span>
-        Czasy w Europe/Warsaw.
-        <span aria-hidden="true">·</span>
-        Bez kont, reklam i śledzenia.
-      </p>
+      <div class="footer-grid">
+        <div>
+          <p class="footer-brand">Bielsko Weather</p>
+          <p>Źródłem pochodzenia danych jest Instytut Meteorologii i Gospodarki Wodnej – Państwowy Instytut Badawczy.</p>
+          <p>Dane Instytutu Meteorologii i Gospodarki Wodnej – Państwowego Instytutu Badawczego zostały przetworzone.</p>
+        </div>
+        <div>
+          <p class="footer-heading">Źródła i prywatność</p>
+          <p><a href="{{ source_home_url }}" rel="noreferrer">IMGW-PIB — dane publiczne</a></p>
+          <p><a href="{{ forecast_source_url }}" rel="noreferrer">Open-Meteo</a> · <a href="{{ forecast_license_url }}" rel="noreferrer">licencja CC BY 4.0</a></p>
+          <p class="footer-meta">Czasy w Europe/Warsaw. Bez kont, reklam, analityki i śledzenia. Przeglądarka nie łączy się bezpośrednio z dostawcami danych.</p>
+        </div>
+      </div>
     </footer>
   </div>
 </body>

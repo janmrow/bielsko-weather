@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,86 +13,35 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from .charts import DEFAULT_METRIC, HISTORY_METRICS
 from .collector import WeatherCollector
 from .forecast import ForecastService, forecast_to_api
 from .history import HISTORY_WINDOW, build_history_window, history_to_api
-from .weather import (
-    SOURCE_HOME_URL,
-    WARSAW_TZ,
-    WeatherService,
-    WeatherSnapshot,
-    snapshot_to_api,
-)
+from .presentation import build_dashboard_context
+from .weather import Observation, WeatherService, snapshot_to_api
+
+logger = logging.getLogger(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-_MONTHS_PL = (
-    "stycznia",
-    "lutego",
-    "marca",
-    "kwietnia",
-    "maja",
-    "czerwca",
-    "lipca",
-    "sierpnia",
-    "września",
-    "października",
-    "listopada",
-    "grudnia",
-)
-
-_STATUS_LABELS = {
-    "fresh": "Aktualne",
-    "stale": "Nieaktualne",
-    "unavailable": "Niedostępne",
-}
-_STATUS_DETAILS = {
-    "fresh": "Pomiar jest aktualny.",
-    "stale": "Ostatni poprawny pomiar może być nieaktualny.",
-    "unavailable": "Brak poprawnego pomiaru z IMGW-PIB. Spróbuj ponownie później.",
-}
-
-
-def _format_temperature(value: float | None) -> str:
-    if value is None:
-        return "—"
-    formatted = f"{value:.1f}".replace(".", ",")
-    if formatted == "-0,0":
-        formatted = "0,0"
-    return f"{formatted}°C"
-
-
-def _format_warsaw_datetime(value: Any) -> str:
-    local = value.astimezone(WARSAW_TZ)
-    return f"{local.day} {_MONTHS_PL[local.month - 1]} {local.year}, {local:%H:%M}"
-
-
-def _template_context(snapshot: WeatherSnapshot) -> dict[str, Any]:
-    observed_at = snapshot.observed_at
-    fetched_at = snapshot.fetched_at
-    return {
-        "weather": snapshot,
-        "temperature_display": _format_temperature(snapshot.temperature_c),
-        "observed_display": (
-            _format_warsaw_datetime(observed_at) if observed_at is not None else None
-        ),
-        "observed_iso": (
-            observed_at.astimezone(WARSAW_TZ).isoformat() if observed_at is not None else None
-        ),
-        "fetched_display": (
-            _format_warsaw_datetime(fetched_at) if fetched_at is not None else None
-        ),
-        "fetched_iso": (
-            fetched_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
-            if fetched_at is not None
-            else None
-        ),
-        "fetch_label": ("Ostatnie udane pobranie" if snapshot.status == "stale" else "Pobrano"),
-        "status_label": _STATUS_LABELS[snapshot.status],
-        "status_detail": _STATUS_DETAILS[snapshot.status],
-        "source_home_url": SOURCE_HOME_URL,
-    }
+_INVALID_METRIC_PAGE = """<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nieprawidłowy wykres — Bielsko Weather</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <main class="error-page">
+    <h1>Nieprawidłowy parametr wykresu</h1>
+    <p>Dostępne metryki to temperatura, wilgotność i ciśnienie.</p>
+    <p><a href="/">Wróć do panelu pogodowego</a></p>
+  </main>
+</body>
+</html>
+"""
 
 
 @asynccontextmanager
@@ -121,13 +72,43 @@ def create_app(
     app.state.collector = None
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
+    async def read_history(
+        service: WeatherService, start: datetime, end: datetime
+    ) -> list[Observation]:
+        try:
+            return await service.read_history(start, end)
+        except Exception:
+            logger.exception("History query failed; rendering without stored observations")
+            return []
+
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
-        snapshot = await request.app.state.weather.get_current()
+        metric = request.query_params.get("metric", DEFAULT_METRIC)
+        if metric not in HISTORY_METRICS:
+            return HTMLResponse(_INVALID_METRIC_PAGE, status_code=400)
+
+        service: WeatherService = request.app.state.weather
+        forecast_service: ForecastService = request.app.state.forecast
+        now = service.now()
+        start = now - HISTORY_WINDOW
+
+        weather, observations, forecast = await asyncio.gather(
+            service.get_current(),
+            read_history(service, start, now),
+            forecast_service.get_forecast(),
+        )
+        window = build_history_window(observations, start, now)
+        context = build_dashboard_context(
+            weather=weather,
+            history=window,
+            forecast=forecast,
+            metric_key=metric,
+            now=now,
+        )
         rendered = templates.TemplateResponse(
             request=request,
             name="index.html",
-            context=_template_context(snapshot),
+            context=context,
         )
         rendered.headers["Cache-Control"] = "no-store"
         return rendered
@@ -143,7 +124,7 @@ def create_app(
         service = request.app.state.weather
         end = service.now()
         start = end - HISTORY_WINDOW
-        observations = await service.read_history(start, end)
+        observations = await read_history(service, start, end)
         response.headers["Cache-Control"] = "no-store"
         return history_to_api(build_history_window(observations, start, end))
 
