@@ -705,6 +705,10 @@ def test_storage_failure_is_reported_and_recovery_resumes_persistence(tmp_path) 
     assert first.status == "fresh"
     assert service.health()["storage"] == "unavailable"
 
+    # A successful read must not mask a failed write.
+    assert asyncio.run(service.read_history(BASE_TIME - timedelta(hours=2), BASE_TIME)) == []
+    assert service.health()["storage"] == "unavailable"
+
     store.fail_save = False
     clock.advance(REFRESH_INTERVAL)
     second = asyncio.run(service.get_current())

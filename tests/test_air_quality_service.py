@@ -422,3 +422,36 @@ def test_refresh_respects_the_bounded_concurrency_limit(tmp_path: Path) -> None:
     asyncio.run(service.refresh())
 
     assert 1 <= maximum <= 3
+
+
+def test_successful_history_read_does_not_mask_a_write_failure(tmp_path: Path) -> None:
+    class FailingWritesStore(AirQualityStore):
+        fail_writes = True
+
+        def save_batch(self, *args: Any, **kwargs: Any) -> None:
+            if self.fail_writes:
+                raise RuntimeError("disk write failed")
+            return super().save_batch(*args, **kwargs)
+
+    clock = Clock()
+    store = FailingWritesStore(tmp_path / "air.sqlite3")
+    service = AirQualityService(
+        store=store,
+        sensor_fetcher=SensorFetcher(),
+        index_fetcher=IndexFetcher(),
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
+
+    asyncio.run(service.refresh())
+    assert asyncio.run(service.snapshot()).storage_available is False
+    assert service.health()["storage"] == "unavailable"
+
+    history = asyncio.run(service.history("pm10", BASE_TIME - timedelta(hours=24), BASE_TIME))
+    assert history.storage_available is True
+    assert service.health()["storage"] == "unavailable"
+
+    store.fail_writes = False
+    clock.advance(timedelta(minutes=30))
+    asyncio.run(service.refresh())
+    assert service.health()["storage"] == "ok"

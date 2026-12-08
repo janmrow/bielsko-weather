@@ -109,7 +109,7 @@ Kossak ma również manualny kanał PM10 5168 (`-24g`), którego nie wolno myli�
 - IMGW zwracał bieżącą godzinę UTC zgodną z zegarem systemowym.
 - Open-Meteo zwracał 28 godzin, 6 dni, lokalną północ jako `23:00Z` i poprawne wschody/zachody.
 - Oba indeksy GIOŚ były dostępne („Bardzo dobry” i „Dobry”), a stacja bez indeksu zwracała same `null`e.
-- Wszystkie 8 mapowanych kanałów zwracało poprawne serie; jeden testowy request przekroczył 6 s, dlatego limit GIOŚ podniesiono do 8 s na żądanie i 15 s na całość.
+- Wszystkie 8 mapowanych kanałów zwracało poprawne serie; jeden testowy request przekroczył 6 s, dlatego limit wynosi 8 s na pojedyncze żądanie HTTP i 15 s na pojedynczą stronę. Kanał może pobrać do 3 stron, więc budżet całego cyklu GIOŚ jest ograniczony, ale nie jest sumą 15 s.
 - Jeden kanał manualny zwracał HTTP 400 z `API-ERR-100003`, co potwierdziło potrzebę klasyfikacji trwałej niedostępności.
 
 Nie można było zaobserwować na żywo letniego offsetu ani przejść DST w grudniu; te przypadki są pokryte testami na podstawie udokumentowanej semantyki `Europe/Warsaw` i oficjalnego opisu GIOŚ. Nie jest to deklaracja pełnej weryfikacji produkcyjnej w każdej porze roku.
