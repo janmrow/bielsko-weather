@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -57,11 +58,16 @@ def forecast_payload(
     daily_temperature_max: list[Any] | None = None,
     daily_temperature_min: list[Any] | None = None,
     units: dict[str, str] | None = None,
+    hourly_start: datetime = datetime(2026, 12, 8, 17, tzinfo=UTC),
+    daily_start: datetime = datetime(2026, 12, 7, 23, tzinfo=UTC),
 ) -> dict[str, Any]:
-    hourly_start = datetime(2026, 12, 8, 17, tzinfo=UTC)
     hourly_times = [hourly_start + timedelta(hours=index) for index in range(hourly_count)]
-    daily_start = datetime(2026, 12, 7, 23, tzinfo=UTC)
-    daily_times = [daily_start + timedelta(days=index) for index in range(daily_count)]
+    warsaw = ZoneInfo("Europe/Warsaw")
+    first_local_date = daily_start.astimezone(warsaw).date()
+    daily_times = [
+        datetime.combine(first_local_date + timedelta(days=index), time.min, tzinfo=warsaw)
+        for index in range(daily_count)
+    ]
 
     hourly_units = {
         "time": "unixtime",
@@ -500,3 +506,98 @@ def test_observations_remain_available_when_forecast_fails(tmp_path) -> None:
     assert forecast_response.json()["status"] == "unavailable"
     assert forecast_response.json()["hourly"] == []
     assert forecast_response.json()["daily"] == []
+
+
+def test_spring_forward_hours_are_keyed_by_utc_instants() -> None:
+    clock = FrozenClock(datetime(2026, 3, 29, 0, 30, tzinfo=UTC))
+    payload = forecast_payload(
+        hourly_start=datetime(2026, 3, 29, 0, tzinfo=UTC),
+        daily_start=datetime(2026, 3, 28, 23, tzinfo=UTC),
+    )
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert snapshot.status == "fresh"
+    assert snapshot.hourly[0].valid_at == datetime(2026, 3, 29, 1, tzinfo=UTC)
+    assert [item.valid_at for item in snapshot.hourly] == sorted(
+        item.valid_at for item in snapshot.hourly
+    )
+    assert [item.date.isoformat() for item in snapshot.daily] == [
+        "2026-03-29",
+        "2026-03-30",
+        "2026-03-31",
+        "2026-04-01",
+        "2026-04-02",
+    ]
+
+
+def test_autumn_fold_hours_are_not_deduplicated_by_local_clock_label() -> None:
+    from app.formatting import format_local_iso, format_time_local
+
+    clock = FrozenClock(datetime(2026, 10, 24, 23, 30, tzinfo=UTC))
+    payload = forecast_payload(
+        hourly_start=datetime(2026, 10, 24, 23, tzinfo=UTC),
+        daily_start=datetime(2026, 10, 24, 22, tzinfo=UTC),
+    )
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+
+    snapshot = asyncio.run(service.get_forecast())
+    first, second = snapshot.hourly[0], snapshot.hourly[1]
+
+    assert first.valid_at != second.valid_at
+    assert format_time_local(first.valid_at) == "02:00"
+    assert format_time_local(second.valid_at) == "02:00"
+    assert format_local_iso(first.valid_at).endswith("+02:00")
+    assert format_local_iso(second.valid_at).endswith("+01:00")
+
+
+def test_daily_forecast_uses_local_today_not_utc_today() -> None:
+    clock = FrozenClock(datetime(2026, 12, 8, 23, 30, tzinfo=UTC))
+    service = ForecastService(fetch_json=FakeFetch(forecast_payload()), clock=clock)
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert [item.date.isoformat() for item in snapshot.daily] == [
+        "2026-12-09",
+        "2026-12-10",
+        "2026-12-11",
+        "2026-12-12",
+    ]
+
+
+def test_malformed_json_shape_is_rejected() -> None:
+    clock = FrozenClock(BASE_TIME)
+    service = ForecastService(fetch_json=FakeFetch(["not", "an", "object"]), clock=clock)
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert snapshot.status == "unavailable"
+
+
+def test_out_of_range_weather_code_degrades_to_missing() -> None:
+    clock = FrozenClock(BASE_TIME)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload(weather_codes=[150] * 25)),
+        clock=clock,
+    )
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert snapshot.status == "fresh"
+    assert snapshot.hourly[0].weather_code is None
+    assert snapshot.hourly[0].condition.label == "Brak danych"
+
+
+def test_invalid_sunrise_sunset_pair_has_no_derived_daylight() -> None:
+    clock = FrozenClock(BASE_TIME)
+    payload = forecast_payload()
+    payload["daily"]["sunrise"] = [epoch(datetime(2026, 12, 8, 15, 0, tzinfo=UTC))] * 5
+    payload["daily"]["sunset"] = [epoch(datetime(2026, 12, 8, 14, 0, tzinfo=UTC))] * 5
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock)
+
+    snapshot = asyncio.run(service.get_forecast())
+
+    assert snapshot.daily[0].sunrise is not None
+    assert snapshot.daily[0].sunset is not None
+    assert snapshot.daily[0].daylight_duration_minutes is None

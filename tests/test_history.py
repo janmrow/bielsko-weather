@@ -139,3 +139,33 @@ def test_gap_objects_keep_actual_timestamps() -> None:
     assert gap.start == START + timedelta(hours=7, minutes=55)
     assert gap.end == gap.start + timedelta(hours=2)
     assert gap.duration_minutes == 120
+
+
+def test_history_window_is_24_elapsed_hours_across_spring_transition() -> None:
+    from app.formatting import format_datetime_local, format_local_iso
+
+    start = datetime(2026, 3, 28, 23, tzinfo=UTC)
+    end = start + HISTORY_WINDOW
+
+    window = build_history_window([observation(start), observation(end)], start, end)
+
+    assert window.end - window.start == timedelta(hours=24)
+    assert format_datetime_local(window.start) == "29 marca 2026, 00:00"
+    assert format_datetime_local(window.end) == "30 marca 2026, 01:00"
+    assert format_local_iso(window.start).endswith("+01:00")
+    assert format_local_iso(window.end).endswith("+02:00")
+
+
+def test_history_window_is_24_elapsed_hours_across_autumn_transition() -> None:
+    from app.formatting import format_datetime_local, format_local_iso
+
+    start = datetime(2026, 10, 24, 22, tzinfo=UTC)
+    end = start + HISTORY_WINDOW
+
+    window = build_history_window([observation(start), observation(end)], start, end)
+
+    assert window.end - window.start == timedelta(hours=24)
+    assert format_datetime_local(window.start) == "25 października 2026, 00:00"
+    assert format_datetime_local(window.end) == "25 października 2026, 23:00"
+    assert format_local_iso(window.start).endswith("+02:00")
+    assert format_local_iso(window.end).endswith("+01:00")
