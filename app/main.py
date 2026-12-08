@@ -11,7 +11,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from .collector import ObservationCollector
+from .collector import WeatherCollector
+from .forecast import ForecastService, forecast_to_api
 from .history import HISTORY_WINDOW, build_history_window, history_to_api
 from .weather import (
     SOURCE_HOME_URL,
@@ -95,7 +96,7 @@ def _template_context(snapshot: WeatherSnapshot) -> dict[str, Any]:
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     await app.state.weather.start()
-    collector = ObservationCollector(app.state.weather)
+    collector = WeatherCollector(app.state.weather, app.state.forecast)
     app.state.collector = collector
     collector.start()
     try:
@@ -104,7 +105,10 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         await collector.stop()
 
 
-def create_app(service: WeatherService | None = None) -> FastAPI:
+def create_app(
+    service: WeatherService | None = None,
+    forecast_service: ForecastService | None = None,
+) -> FastAPI:
     app = FastAPI(
         title="Bielsko Weather",
         docs_url=None,
@@ -113,6 +117,7 @@ def create_app(service: WeatherService | None = None) -> FastAPI:
         lifespan=_lifespan,
     )
     app.state.weather = service or WeatherService()
+    app.state.forecast = forecast_service or ForecastService()
     app.state.collector = None
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
@@ -141,6 +146,12 @@ def create_app(service: WeatherService | None = None) -> FastAPI:
         observations = await service.read_history(start, end)
         response.headers["Cache-Control"] = "no-store"
         return history_to_api(build_history_window(observations, start, end))
+
+    @app.get("/api/weather/forecast")
+    async def weather_forecast(request: Request, response: Response) -> dict[str, Any]:
+        snapshot = await request.app.state.forecast.get_forecast()
+        response.headers["Cache-Control"] = "no-store"
+        return forecast_to_api(snapshot)
 
     return app
 
