@@ -55,7 +55,7 @@ Odpowiedzi dynamiczne mają `Cache-Control: no-store`. Brak wartości to `null`,
 - Pogoda: `fresh` (pomiar nie starszy niż 90 minut), `stale` (po nieudanym odświeżeniu lub po przekroczeniu progu) i `unavailable` (brak poprawnego pomiaru).
 - Jakość powietrza: `fresh`/`stale`/`unavailable` dla każdego kanału oraz `no_index` dla oficjalnego „Brak indeksu”. Indeks może być niedostępny mimo poprawnych stężeń; nie jest wtedy odtwarzany z pomiarów.
 - Prognoza: `fresh`/`stale`/`unavailable`. Wyczerpana prognoza nie jest prezentowana jako przyszła; `coverage.partial` oznacza, że dostępna jest tylko część godzinowa lub dzienna. Czas pobrania pozostaje widoczny.
-- Historia: `coverage.status` to `empty`/`partial`/`complete`, a `storage.status` odróżnia poprawny pusty odczyt od awarii bazy.
+- Historia: `coverage.status` to `empty`/`partial`/`complete`, a `storage.status` odróżnia poprawny pusty odczyt od awarii bazy. W `/api/air-quality/current` pokrycie stacji ma osobne wartości `unavailable`/`partial`/`complete`.
 
 ## Źródła i znaczniki czasu
 
