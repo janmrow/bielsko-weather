@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from app import weather
+from app.forecast import ForecastService
 from app.main import create_app
 from app.storage import ObservationStore
 from app.weather import (
@@ -59,6 +60,10 @@ def synop_payload(
         "godzina_pomiaru": hour,
         "temperatura": temperature,
     }
+
+
+def offline_forecast(clock: FrozenClock) -> ForecastService:
+    return ForecastService(fetch_json=FakeFetch(RuntimeError("forecast offline")), clock=clock)
 
 
 async def fetch_page(app: Any, path: str) -> httpx.Response:
@@ -177,7 +182,7 @@ def test_oversized_response_leaves_the_service_unavailable(
 def test_both_routes_share_one_upstream_fetch_under_concurrency() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(synop_payload())
-    app = create_app(WeatherService(fetch_json=fetch, clock=clock))
+    app = create_app(WeatherService(fetch_json=fetch, clock=clock), offline_forecast(clock))
 
     async def scenario() -> tuple[httpx.Response, httpx.Response]:
         transport = httpx.ASGITransport(app=app)
@@ -220,7 +225,7 @@ def test_page_renders_warsaw_time_with_dst_offset(
 ) -> None:
     clock = FrozenClock(now)
     fetch = FakeFetch(synop_payload(date=date, hour=hour))
-    app = create_app(WeatherService(fetch_json=fetch, clock=clock))
+    app = create_app(WeatherService(fetch_json=fetch, clock=clock), offline_forecast(clock))
 
     page = asyncio.run(fetch_page(app, "/"))
 
@@ -335,7 +340,10 @@ def test_equal_timestamp_refresh_is_accepted() -> None:
 
 def test_page_has_no_client_side_javascript_or_external_assets() -> None:
     clock = FrozenClock(BASE_TIME)
-    app = create_app(WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock))
+    app = create_app(
+        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        offline_forecast(clock),
+    )
 
     page = asyncio.run(fetch_page(app, "/"))
 
@@ -345,7 +353,13 @@ def test_page_has_no_client_side_javascript_or_external_assets() -> None:
     external = [
         href
         for href in re.findall(r'href="(https?://[^"]+)"', page.text)
-        if not href.startswith("http://testserver/") and href != "https://danepubliczne.imgw.pl/"
+        if not href.startswith("http://testserver/")
+        and href
+        not in {
+            "https://danepubliczne.imgw.pl/",
+            "https://open-meteo.com/",
+            "https://open-meteo.com/en/license",
+        }
     ]
     assert external == []
     assert "/static/styles.css" in page.text
@@ -354,7 +368,10 @@ def test_page_has_no_client_side_javascript_or_external_assets() -> None:
 
 def test_routes_serve_expected_content_types() -> None:
     clock = FrozenClock(BASE_TIME)
-    app = create_app(WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock))
+    app = create_app(
+        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        offline_forecast(clock),
+    )
 
     page = asyncio.run(fetch_page(app, "/"))
     api = asyncio.run(fetch_page(app, "/api/weather/current"))
