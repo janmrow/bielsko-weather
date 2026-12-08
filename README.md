@@ -38,6 +38,23 @@ uv run pytest
 
 Testy są deterministyczne: nie usypiają, nie łączą się z IMGW i kontrolują czas oraz odpowiedzi źródła. CI w GitHub Actions uruchamia te same polecenia na Pythonie 3.12.
 
+## Testy manualne
+
+Po uruchomieniu aplikacji:
+
+1. Otwórz <http://127.0.0.1:8000/> i sprawdź kafelek: temperatura w °C, stacja `12600 Bielsko-Biała`, źródło IMGW-PIB, status (`Aktualne` / `Nieaktualne` / `Niedostępne`), czas pomiaru i pobrania oraz oba zdania atrybucji w stopce.
+2. Porównaj stronę z API:
+
+   ```bash
+   curl -s http://127.0.0.1:8000/api/weather/current | python3 -m json.tool --no-ensure-ascii
+   ```
+
+   `temperature_c` powinno odpowiadać kafelkowi (UI używa przecinka), `observed_at` ma offset `+01:00` lub `+02:00`, `fetched_at` jest w UTC i kończy się `Z`, a `status` odpowiada etykiecie w UI.
+3. Sprawdź cache: dwa żądania API w ciągu 10 minut powinny zwrócić ten sam `fetched_at`. Po 10 minutach kolejne żądanie może odświeżyć dane; restart procesu również czyści cache i wymusza nowe pobranie.
+4. Sprawdź responsywność i dostępność: szerokości około 360 px, 768 px i desktop, brak poziomego przewijania, tryb jasny i ciemny, powiększenie 200%, widoczny focus na linku w stopce. Status nie może być przekazywany wyłącznie kolorem.
+5. Sprawdź prywatność: w DevTools → Network strona ładuje tylko własne `/static/...`; nie ma JavaScriptu ani automatycznych żądań do IMGW. Link w stopce to zwykła nawigacja użytkownika.
+6. Stanów `stale` i `unavailable` nie trzeba testować ręcznie przez odcinanie sieci — pokrywa je `uv run pytest` (m.in. błąd sieci, zachowanie ostatniego pomiaru i brak danych).
+
 ## Źródło danych i warunki
 
 - Stacja: **IMGW-PIB, Bielsko-Biała, id 12600**.
