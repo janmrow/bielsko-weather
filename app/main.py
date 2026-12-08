@@ -86,7 +86,11 @@ def create_app(
     async def index(request: Request) -> HTMLResponse:
         metric = request.query_params.get("metric", DEFAULT_METRIC)
         if metric not in HISTORY_METRICS:
-            return HTMLResponse(_INVALID_METRIC_PAGE, status_code=400)
+            return HTMLResponse(
+                _INVALID_METRIC_PAGE,
+                status_code=400,
+                headers={"Cache-Control": "no-store"},
+            )
 
         service: WeatherService = request.app.state.weather
         forecast_service: ForecastService = request.app.state.forecast
