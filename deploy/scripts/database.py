@@ -78,6 +78,27 @@ def _row_counts(connection: sqlite3.Connection, tables: set[str]) -> dict[str, i
     return counts
 
 
+def _verification_copy(path: Path) -> tuple[Path, Path | None]:
+    """Copy a WAL-mode backup with sidecars into an isolated temp directory.
+
+    Read-only verification of a WAL database may otherwise create -wal/-shm
+    files next to an operator-supplied off-site backup.
+    """
+    sidecars = [Path(f"{path}{suffix}") for suffix in ("-wal", "-shm")]
+    if not any(sidecar.exists() for sidecar in sidecars):
+        return path, None
+    temporary_dir = Path(tempfile.mkdtemp(prefix=".verify-", dir=path.parent))
+    try:
+        shutil.copy2(path, temporary_dir / path.name)
+        for sidecar in sidecars:
+            if sidecar.exists():
+                shutil.copy2(sidecar, temporary_dir / sidecar.name)
+    except OSError:
+        shutil.rmtree(temporary_dir, ignore_errors=True)
+        raise
+    return temporary_dir / path.name, temporary_dir
+
+
 def verify_database(path: Path, *, require_app_tables: bool = True) -> dict[str, object]:
     """Verify a standalone SQLite database and return basic metadata."""
     path = Path(path)
@@ -90,8 +111,11 @@ def verify_database(path: Path, *, require_app_tables: bool = True) -> dict[str,
     if resolved.stat().st_size == 0:
         raise DatabaseError(f"database is empty: {resolved}")
 
+    verification_path = resolved
+    temporary_dir: Path | None = None
     try:
-        connection = _connect(resolved, readonly=True)
+        verification_path, temporary_dir = _verification_copy(resolved)
+        connection = _connect(verification_path, readonly=True)
         try:
             result = connection.execute("PRAGMA integrity_check").fetchone()
             if result is None or result[0] != "ok":
@@ -111,6 +135,11 @@ def verify_database(path: Path, *, require_app_tables: bool = True) -> dict[str,
             connection.close()
     except sqlite3.Error as exc:
         raise DatabaseError(f"cannot verify {resolved}: {exc}") from exc
+    except OSError as exc:
+        raise DatabaseError(f"cannot read {resolved} for verification: {exc}") from exc
+    finally:
+        if temporary_dir is not None:
+            shutil.rmtree(temporary_dir, ignore_errors=True)
 
     return {
         "path": str(resolved),
