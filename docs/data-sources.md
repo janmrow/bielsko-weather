@@ -20,6 +20,7 @@ Dokument opisuje faktycznie używane kontrakty, jednostki, znaczniki czasu i ogr
 - Endpoint: <https://api.open-meteo.com/v1/forecast>
 - Dokumentacja: <https://open-meteo.com/en/docs>, warunki: <https://open-meteo.com/en/pricing>.
 - Zapytanie używa `timeformat=unixtime`, `timezone=Europe/Warsaw`, `forecast_days=6` i `forecast_hours=28`. Sześć dni zapewnia pięć lokalnych dni także po północy w czasie ważności cache; 28 godzin zapewnia 24 przyszłe godziny przez cały okres ważności.
+- Widoczny horyzont to dokładnie 24 przyszłe pełne godziny UTC i 5 lokalnych dat kalendarzowych od dnia bieżącego. Pokrycie liczy obecność wpisów w tych dokładnych slotach; brak wewnętrznej godziny lub dnia jest widoczny jako `partial`, a późniejszy wpis spoza horyzontu nie zastępuje brakującego.
 - Przy `timeformat=unixtime` godziny są jednoznacznymi znacznikami UTC. Daty dzienne są znacznikami UTC lokalnej północy (zimą np. `23:00Z` poprzedniego dnia); aplikacja waliduje, że po konwersji do `Europe/Warsaw` jest to dokładnie północ.
 - `sunrise` i `sunset` są rzeczywistymi znacznikami UTC. Aplikacja odrzuca je, jeśli nie należą do reprezentowanego lokalnego dnia, i nie tworzy wtedy długości dnia.
 - Kody WMO są mapowane na polskie opisy i lokalne ikony. Przy znanej nocy bezchmurne i częściowo pochmurne warunki dostają neutralne ikony nocne.
@@ -52,6 +53,7 @@ Wykorzystywane usługi:
 - Odpowiedzi są w JSON-LD (`application/ld+json`), z polskimi nazwami pól, envelope i metadanymi schema.org.
 - Lista danych ma klucz `Lista danych pomiarowych`; elementy zawierają `Kod stanowiska`, `Data` i `Wartość`.
 - Lista jest sortowana od najnowszych; zawiera jawne `null` dla brakujących godzin i przerwy. Aplikacja sortuje, deduplikuje i nie zakłada ciągłości.
+- Przy paginacji `latest_missing` jest wyliczany raz z globalnie scalonej serii: najnowszy znany znacznik upstream jest porównywany z najnowszym poprawnym pomiarem. Starsza strona z `null` nie może oznaczyć nowszej poprawnej godziny jako brakującej. Nieudana lub pominięta strona przerywa całe pobranie kanału, zamiast udawać kompletność.
 - `Data` ma format `YYYY-MM-DD HH:MM:SS` i jest czasem **lokalnym** `Europe/Warsaw`. Oficjalna strona bieżących danych opisuje najnowszą godzinę jako przedział, np. `19:00–20:00`; znacznik `20:00` jest końcem 60-minutowego okresu uśredniania.
 - Wartości stężeń są w `µg/m³`, również CO. Przykładowe CO to setki `µg/m³`, nie `mg/m³`.
 - Błędy mają envelope `error_code`, `error_reason`, `error_solution`, `error_help`, `error_result`. Manualny kanał PM10 zwraca HTTP 400 z `API-ERR-100003`; aplikacja klasyfikuje taki kanał jako trwale niedostępny i nie ponawia go w każdej pętli.
@@ -101,15 +103,17 @@ Kossak ma również manualny kanał PM10 5168 (`-24g`), którego nie wolno myli�
 - Godzina nieistniejąca (wiosna) i godzina powtórzona (jesień) są wykrywane przez porównanie `fold=0`/`fold=1` oraz round-trip. Taki pojedynczy pomiar jest pomijany; reszta odpowiedzi jest przetwarzana.
 - Oryginalny tekst `source_timestamp` jest zachowany w bazie i API. Dzięki temu można wyjaśnić lukę przy zmianie czasu.
 - Aplikacja nie zgaduje offsetu dla powtórzonej godziny i nie scala dwóch różnych pomiarów w jeden.
+- Unieważnienie (`null` starszy niż dwie godziny) jest najpierw autorytatywne w pamięci, także gdy zapis się nie powiedzie. Oczekujące unieważnienia są ponawiane z oryginalnym czasem pobrania; nie nadpisują nowszej poprawki. Po restarcie procesu oczekujące unieważnienie nie jest trwałe i może zostać ponownie wyprowadzone z kolejnej odpowiedzi GIOŚ.
 
 ### Weryfikacja live
 
-8 grudnia 2026 wykonano ograniczone żądania do IMGW, Open-Meteo i GIOŚ oraz przepuszczono odpowiedzi przez produkcyjne parsery. Potwierdzono:
+9 grudnia 2026 wykonano ograniczone żądania do IMGW, Open-Meteo i GIOŚ oraz przepuszczono odpowiedzi przez produkcyjne parsery. Potwierdzono:
 
 - IMGW zwracał bieżącą godzinę UTC zgodną z zegarem systemowym.
 - Open-Meteo zwracał 28 godzin, 6 dni, lokalną północ jako `23:00Z` i poprawne wschody/zachody.
-- Oba indeksy GIOŚ były dostępne („Bardzo dobry” i „Dobry”), a stacja bez indeksu zwracała same `null`e.
-- Wszystkie 8 mapowanych kanałów zwracało poprawne serie; jeden testowy request przekroczył 6 s, dlatego limit wynosi 8 s na pojedyncze żądanie HTTP i 15 s na pojedynczą stronę. Kanał może pobrać do 3 stron, więc budżet całego cyklu GIOŚ jest ograniczony, ale nie jest sumą 15 s.
-- Jeden kanał manualny zwracał HTTP 400 z `API-ERR-100003`, co potwierdziło potrzebę klasyfikacji trwałej niedostępności.
+- Oba indeksy GIOŚ były dostępne („Bardzo dobry” i „Dobry”); odpowiedzi zawierały też indeksy cząstkowe i czynnik krytyczny `PYL`.
+- Wszystkie 8 mapowanych kanałów zwracało poprawne serie. Kossak PM10 miała jawny `null` dla najnowszej godziny, co parser poprawnie pokazał jako `latest_missing`, bez fałszywego zera i bez oznaczania starszych poprawnych godzin jako brakujących.
+- Jeden wcześniejszy testowy request przekroczył 6 s, dlatego limit wynosi 8 s na pojedyncze żądanie HTTP i 15 s na pojedynczą stronę. Kanał może pobrać do 3 stron, więc budżet całego cyklu GIOŚ jest ograniczony, ale nie jest sumą 15 s.
+- Wcześniejsza weryfikacja manualnego kanału PM10 zwróciła HTTP 400 z `API-ERR-100003`, co potwierdziło potrzebę klasyfikacji trwałej niedostępności.
 
 Nie można było zaobserwować na żywo letniego offsetu ani przejść DST w grudniu; te przypadki są pokryte testami na podstawie udokumentowanej semantyki `Europe/Warsaw` i oficjalnego opisu GIOŚ. Nie jest to deklaracja pełnej weryfikacji produkcyjnej w każdej porze roku.
