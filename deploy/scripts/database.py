@@ -136,6 +136,26 @@ def _fsync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
+def _remove_database_sidecars(path: Path) -> None:
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+
+
+def _remove_database_files(path: Path) -> None:
+    Path(path).unlink(missing_ok=True)
+    _remove_database_sidecars(path)
+
+
+def _cleanup_stale_temporary(destination_dir: Path) -> None:
+    cutoff = time.time() - 86_400
+    for path in destination_dir.glob(".weather-backup-*"):
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            continue
+
+
 def _publish_no_overwrite(temporary: Path, destination_dir: Path, kind: str) -> Path:
     stamp = utc_stamp()
     for sequence in range(100):
@@ -250,6 +270,7 @@ def create_backup(
         raise DatabaseError(f"cannot read source database {database}: {exc}") from exc
 
     destination_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _cleanup_stale_temporary(destination_dir)
 
     def new_temporary() -> Path:
         descriptor, name = tempfile.mkstemp(
@@ -283,13 +304,22 @@ def create_backup(
                 finally:
                     destination.close()
                     source.close()
+                # A backup copied from a WAL source may itself be in WAL mode.
+                # Convert the standalone copy to rollback-journal mode so
+                # verification does not leave -wal/-shm files behind.
+                copied = _connect(temporary)
+                try:
+                    copied.execute("PRAGMA journal_mode = DELETE")
+                finally:
+                    copied.close()
+                _remove_database_sidecars(temporary)
                 last_error = None
                 break
             except sqlite3.OperationalError as exc:
                 last_error = exc
                 if attempt == 3:
                     break
-                temporary.unlink(missing_ok=True)
+                _remove_database_files(temporary)
                 temporary = new_temporary()
                 time.sleep(0.2 * attempt)
         if last_error is not None:
@@ -307,7 +337,7 @@ def create_backup(
         )
         return final
     except Exception:
-        temporary.unlink(missing_ok=True)
+        _remove_database_files(temporary)
         raise
 
 
