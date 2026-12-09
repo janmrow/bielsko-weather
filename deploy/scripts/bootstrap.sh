@@ -167,17 +167,25 @@ fi
 [[ -x $UV_BIN ]] || die "uv is not executable: $UV_BIN"
 
 log "ensuring Python 3.12 is available for $DEPLOY_USER under $APP_ROOT/python"
-if ! runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
+managed_python=$(runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
     UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
     UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
-    timeout 60 "$UV_BIN" --directory / python find --no-project --managed-python 3.12 \
-    >/dev/null 2>&1; then
+    timeout 60 "$UV_BIN" --directory / python find --no-project --managed-python \
+    --resolve-links 3.12 2>/dev/null || true)
+if [[ $managed_python != "$APP_ROOT/python"/* ]]; then
     chown -Rh "$DEPLOY_USER":"$DEPLOY_GROUP" "$APP_ROOT/python"
     runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
         UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
         UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
         timeout 600 "$UV_BIN" --directory / python install 3.12
+    managed_python=$(runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
+        UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
+        UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
+        timeout 60 "$UV_BIN" --directory / python find --no-project --managed-python \
+        --resolve-links 3.12 2>/dev/null || true)
 fi
+[[ $managed_python == "$APP_ROOT/python"/* ]] \
+    || die "managed Python 3.12 is not installed under $APP_ROOT/python"
 chown -Rh root:root "$APP_ROOT/python"
 chmod -R go-w "$APP_ROOT/python"
 
