@@ -858,7 +858,8 @@ def test_stale_and_partial_are_reported_as_separate_facts() -> None:
         status="stale",
         hourly=tuple(
             HourlyForecast(
-                valid_at=BASE_TIME + timedelta(hours=index + 1),
+                valid_at=BASE_TIME.replace(minute=0, second=0, microsecond=0)
+                + timedelta(hours=index + 1),
                 temperature_c=1.0,
                 precipitation_probability_pct=10.0,
                 weather_code=3,
