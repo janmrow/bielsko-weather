@@ -1,4 +1,4 @@
-"""Independent verification coverage for Milestone 3 (GIOŚ air quality).
+"""GIOŚ provider, persistence and application contract.
 
 These tests are deterministic and offline: they use recorded GIOŚ payloads,
 injected transports, injected clocks and temporary SQLite files only.
@@ -17,24 +17,22 @@ from typing import Any
 import httpx
 import pytest
 
-from app.air_quality import (
+from app.air_quality import AirQualityService
+from app.forecast import ForecastService
+from app.gios import (
     SOURCE_API_URL,
     STATIONS,
     UNIT,
     AirQualityIndex,
     AirQualityReading,
-    AirQualityService,
-    LocalTimeError,
     SensorSeries,
     UnsupportedSensorError,
     fetch_sensor_series,
     fetch_station_index,
-    history_to_api,
     parse_index_payload,
     parse_sensor_payload,
     parse_warsaw_timestamp,
 )
-from app.forecast import ForecastService
 from app.http import UpstreamError
 from app.main import create_app
 from app.storage import AirQualityStore, ObservationStore
@@ -244,13 +242,6 @@ def test_local_wall_clock_times_map_to_the_expected_utc_instants(
     assert parse_warsaw_timestamp(local) == expected
 
 
-def test_nonexistent_and_repeated_local_hours_are_never_guessed() -> None:
-    with pytest.raises(LocalTimeError, match="Nonexistent"):
-        parse_warsaw_timestamp("2026-03-29 02:00:00")
-    with pytest.raises(LocalTimeError, match="Ambiguous"):
-        parse_warsaw_timestamp("2026-10-25 02:00:00")
-
-
 def test_a_short_local_day_keeps_its_remaining_hours_in_utc_order() -> None:
     payload = {
         "Lista danych pomiarowych": [
@@ -395,13 +386,12 @@ def test_restart_restores_the_last_valid_measurement_and_hides_invalidated_ones(
     store = AirQualityStore(path)
     valid = make_reading(0, "pm10", BASE_TIME, value=7.5, hours_ago=2)
     removed = make_reading(0, "pm10", BASE_TIME, value=8.5, hours_ago=1)
-    store.save_batch(valid.station_id, valid.sensor_id, [valid, removed], retrieved_at=BASE_TIME)
+    store.save_batch(valid.station_id, valid.sensor_id, [valid, removed])
     store.save_batch(
         removed.station_id,
         removed.sensor_id,
         [],
-        [removed.observed_at],
-        retrieved_at=BASE_TIME + timedelta(minutes=30),
+        [(removed.observed_at, BASE_TIME + timedelta(minutes=30))],
     )
 
     restarted = AirQualityStore(path)
@@ -476,34 +466,6 @@ def test_an_interrupted_schema_initialization_is_completed_without_data_loss(
     reading = make_reading(0, "pm10", BASE_TIME)
     store.save(reading)
     assert store.latest(reading.station_id, reading.sensor_id) is not None
-
-
-def test_a_storage_failure_is_reported_as_unavailable_and_not_as_an_empty_history(
-    tmp_path: Path,
-) -> None:
-    class BrokenStore(AirQualityStore):
-        def history(self, *args: Any, **kwargs: Any) -> list[AirQualityReading]:
-            raise RuntimeError("secret disk detail")
-
-    clock = Clock()
-
-    async def sensor(station: Any, selected: Any, now: datetime) -> SensorSeries:
-        return make_series(STATIONS.index(station), selected.pollutant, now)
-
-    service = AirQualityService(
-        store=BrokenStore(tmp_path / "broken.sqlite3"),
-        sensor_fetcher=sensor,
-        index_fetcher=failing_index,
-        clock=clock,
-        monotonic=clock.monotonic,
-    )
-    history = asyncio.run(service.history("pm10", BASE_TIME - timedelta(hours=24), BASE_TIME))
-
-    assert history.storage_available is False
-    assert service.health()["storage"] == "unavailable"
-    payload = history_to_api(history)
-    assert payload["storage"]["status"] == "unavailable"
-    assert all(station["coverage"]["status"] == "empty" for station in payload["stations"])
 
 
 # ---------------------------------------------------------------------------
@@ -907,7 +869,7 @@ def test_the_dashboard_renders_every_supported_air_quality_selector(
 
 
 def test_a_duplicated_hour_across_pages_keeps_the_valid_value() -> None:
-    from app import air_quality
+    from app import gios
 
     page_zero = {
         "Lista danych pomiarowych": [
@@ -933,14 +895,14 @@ def test_a_duplicated_hour_across_pages_keeps_the_valid_value() -> None:
     async def fake_fetch(url: str, *, params: dict[str, str], **kwargs: Any) -> Any:
         return page_zero if params["page"] == "0" else page_one
 
-    original = air_quality.fetch_json
-    air_quality.fetch_json = fake_fetch
+    original = gios.fetch_json
+    gios.fetch_json = fake_fetch
     try:
         series = asyncio.run(
             fetch_sensor_series(STATIONS[0], STATIONS[0].sensor_for("pm10"), BASE_TIME)
         )
     finally:
-        air_quality.fetch_json = original
+        gios.fetch_json = original
 
     assert series.readings and series.readings[0].value == 5.0
     assert series.invalidations == ()

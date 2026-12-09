@@ -4,13 +4,6 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .air_quality import (
-    INDEX_INFO_URL,
-    POLLUTANT_ORDER,
-    POLLUTANTS,
-    SOURCE_HOME_URL,
-    SOURCE_NAME,
-    SOURCE_TERMS_URL,
-    UNIT,
     AirQualityHistory,
     AirQualitySnapshot,
     ChannelSnapshot,
@@ -24,6 +17,15 @@ from .formatting import (
     format_measurement,
     format_time_local,
     format_utc_iso,
+)
+from .gios import (
+    INDEX_INFO_URL,
+    POLLUTANT_ORDER,
+    POLLUTANTS,
+    SOURCE_HOME_URL,
+    SOURCE_NAME,
+    SOURCE_TERMS_URL,
+    UNIT,
 )
 from .history import HistoryCoverage
 

@@ -8,8 +8,8 @@ import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .air_quality import POLLUTANTS, AirQualityReading
-from .air_quality import UNIT as AIR_QUALITY_UNIT
+from .gios import POLLUTANTS, AirQualityReading
+from .gios import UNIT as AIR_QUALITY_UNIT
 from .weather import SOURCE_NAME, STATION_ID, Observation
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,10 @@ MAX_HISTORY_ROWS = 200
 MAX_QUERY_WINDOW = timedelta(hours=24)
 MAX_AIR_HISTORY_ROWS = 500
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+# SQLite's journal-mode change takes an exclusive lock. Both stores may be
+# initialized from different threads at startup, so serialize the short schema
+# setup inside this process; the per-instance lock alone is not enough.
+_SCHEMA_INIT_LOCK = threading.Lock()
 
 _CREATE_TABLE = """
 CREATE TABLE IF NOT EXISTS observations (
@@ -182,7 +186,9 @@ class ObservationStore:
         return cls(Path(configured).expanduser() if configured else DEFAULT_DB_PATH)
 
     def initialize(self) -> None:
-        with self._init_lock:
+        if self._initialized:
+            return
+        with _SCHEMA_INIT_LOCK, self._init_lock:
             if self._initialized:
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -311,7 +317,9 @@ class AirQualityStore:
         return cls(Path(configured).expanduser() if configured else DEFAULT_DB_PATH)
 
     def initialize(self) -> None:
-        with self._init_lock:
+        if self._initialized:
+            return
+        with _SCHEMA_INIT_LOCK, self._init_lock:
             if self._initialized:
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,10 +340,13 @@ class AirQualityStore:
         station_id: int,
         sensor_id: int,
         readings: tuple[AirQualityReading, ...] | list[AirQualityReading],
-        invalidations: tuple[datetime, ...] | list[datetime] = (),
-        *,
-        retrieved_at: datetime,
+        invalidations: tuple[tuple[datetime, datetime], ...] | list[tuple[datetime, datetime]] = (),
     ) -> None:
+        """Atomically upsert readings and invalidations for one channel.
+
+        An invalidation is ``(observed_at, retrieved_at)`` so a failed batch can
+        be retried later without pretending it arrived after a newer correction.
+        """
         if not readings and not invalidations:
             return
         self.initialize()
@@ -363,30 +374,24 @@ class AirQualityStore:
                         ],
                     )
                 if invalidations:
-                    invalidation_retrieved_at = _to_epoch_us(retrieved_at)
                     connection.executemany(
                         _AIR_QUALITY_INVALIDATE,
                         [
                             (
-                                invalidation_retrieved_at,
+                                _to_epoch_us(invalidated_at),
                                 station_id,
                                 sensor_id,
                                 _to_epoch_us(observed_at),
-                                invalidation_retrieved_at,
+                                _to_epoch_us(invalidated_at),
                             )
-                            for observed_at in invalidations
+                            for observed_at, invalidated_at in invalidations
                         ],
                     )
         finally:
             connection.close()
 
     def save(self, reading: AirQualityReading) -> None:
-        self.save_batch(
-            reading.station_id,
-            reading.sensor_id,
-            [reading],
-            retrieved_at=reading.retrieved_at,
-        )
+        self.save_batch(reading.station_id, reading.sensor_id, [reading])
 
     def latest(self, station_id: int, sensor_id: int) -> AirQualityReading | None:
         self.initialize()

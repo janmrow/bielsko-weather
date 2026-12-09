@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.air_quality import STATIONS, UNIT, AirQualityReading
+from app.gios import STATIONS, UNIT, AirQualityReading
 from app.storage import AirQualityStore, ObservationStore
 from app.weather import Observation
 
@@ -65,12 +65,7 @@ def test_schema_is_additive_and_preserves_existing_weather_history(tmp_path: Pat
 def test_duplicate_batch_writes_do_not_duplicate_rows(tmp_path: Path) -> None:
     store = AirQualityStore(tmp_path / "air.sqlite3")
     item = reading()
-    store.save_batch(
-        item.station_id,
-        item.sensor_id,
-        [item, item],
-        retrieved_at=BASE_TIME,
-    )
+    store.save_batch(item.station_id, item.sensor_id, [item, item])
     store.save(item)
 
     history = store.history(
@@ -88,8 +83,7 @@ def test_newer_retrieval_corrects_value_and_clears_invalidation(tmp_path: Path) 
         first.station_id,
         first.sensor_id,
         [],
-        [observed_at],
-        retrieved_at=BASE_TIME + timedelta(minutes=10),
+        [(observed_at, BASE_TIME + timedelta(minutes=10))],
     )
     assert store.latest(first.station_id, first.sensor_id) is None
 
@@ -131,13 +125,7 @@ def test_older_invalidation_does_not_retract_a_newer_value(tmp_path: Path) -> No
     store = AirQualityStore(tmp_path / "air.sqlite3")
     item = reading(retrieved_at=BASE_TIME + timedelta(minutes=20), value=15.0)
     store.save(item)
-    store.save_batch(
-        item.station_id,
-        item.sensor_id,
-        [],
-        [item.observed_at],
-        retrieved_at=BASE_TIME,
-    )
+    store.save_batch(item.station_id, item.sensor_id, [], [(item.observed_at, BASE_TIME)])
 
     latest = store.latest(item.station_id, item.sensor_id)
     assert latest is not None
@@ -148,13 +136,12 @@ def test_invalidated_measurements_are_hidden_from_history(tmp_path: Path) -> Non
     store = AirQualityStore(tmp_path / "air.sqlite3")
     kept = reading(observed_at=BASE_TIME - timedelta(hours=2), value=5.0)
     removed = reading(observed_at=BASE_TIME - timedelta(hours=1), value=6.0)
-    store.save_batch(kept.station_id, kept.sensor_id, [kept, removed], retrieved_at=BASE_TIME)
+    store.save_batch(kept.station_id, kept.sensor_id, [kept, removed])
     store.save_batch(
         removed.station_id,
         removed.sensor_id,
         [],
-        [removed.observed_at],
-        retrieved_at=BASE_TIME + timedelta(minutes=30),
+        [(removed.observed_at, BASE_TIME + timedelta(minutes=30))],
     )
 
     history = store.history(
@@ -173,10 +160,8 @@ def test_history_is_station_and_sensor_separated_and_ordered(tmp_path: Path) -> 
         observed_at=BASE_TIME - timedelta(hours=2),
         value=99.0,
     )
-    store.save_batch(
-        kossak.station_id, kossak.sensor_id, [kossak, kossak_later], retrieved_at=BASE_TIME
-    )
-    store.save_batch(partyz.station_id, partyz.sensor_id, [partyz], retrieved_at=BASE_TIME)
+    store.save_batch(kossak.station_id, kossak.sensor_id, [kossak, kossak_later])
+    store.save_batch(partyz.station_id, partyz.sensor_id, [partyz])
 
     kossak_history = store.history(
         BASE_TIME - timedelta(hours=3), BASE_TIME, kossak.station_id, kossak.sensor_id
@@ -228,5 +213,5 @@ def test_latest_survives_restart_and_malformed_rows_are_skipped(tmp_path: Path) 
 
 def test_missing_store_does_nothing_and_does_not_create_rows(tmp_path: Path) -> None:
     store = AirQualityStore(tmp_path / "air.sqlite3")
-    store.save_batch(STATIONS[0].station_id, 5167, [], [], retrieved_at=BASE_TIME)
+    store.save_batch(STATIONS[0].station_id, 5167, [], [])
     assert not (tmp_path / "air.sqlite3").exists()

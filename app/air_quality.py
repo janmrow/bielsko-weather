@@ -2,221 +2,51 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 from .formatting import format_local_iso, format_utc_iso
+from .gios import (
+    INDEX_CATEGORIES,
+    POLLUTANT_ORDER,
+    POLLUTANTS,
+    SOURCE_API_URL,
+    SOURCE_HOME_URL,
+    SOURCE_NAME,
+    SOURCE_SHORT_NAME,
+    SOURCE_TERMS_URL,
+    STATIONS,
+    UNIT,
+    AirQualityIndex,
+    AirQualityReading,
+    SensorConfig,
+    SensorSeries,
+    StationConfig,
+    UnsupportedSensorError,
+    fetch_sensor_series,
+    fetch_station_index,
+)
 from .history import HistoryCoverage, build_coverage
-from .http import UpstreamError, fetch_json
+from .http import UpstreamError
 from .refresh import RefreshSchedule
+from .storage import AirQualityStore
 
 logger = logging.getLogger(__name__)
 
-SOURCE_NAME = "GIOŚ"
-SOURCE_SHORT_NAME = "Główny Inspektorat Ochrony Środowiska"
-SOURCE_HOME_URL = "https://powietrze.gios.gov.pl/pjp/current"
-SOURCE_API_URL = "https://api.gios.gov.pl/pjp-api/v1/rest"
-SOURCE_TERMS_URL = "https://powietrze.gios.gov.pl/pjp/content/terms_of_service"
-INDEX_INFO_URL = "https://powietrze.gios.gov.pl/pjp/current"
-WARSAW_TZ = ZoneInfo("Europe/Warsaw")
-
 REFRESH_INTERVAL = timedelta(minutes=30)
 FRESHNESS_THRESHOLD = timedelta(hours=3)
-INVALIDATION_GRACE = timedelta(hours=2)
-FUTURE_TOLERANCE = timedelta(minutes=10)
-FETCH_TIMEOUT_SECONDS = 8.0
-TOTAL_TIMEOUT_SECONDS = 15.0
-MAX_RESPONSE_BYTES = 131_072
-PAGE_SIZE = 200
-MAX_PAGES = 3
+# GIOŚ current series cover roughly three days. Keeping unpersisted
+# invalidations for the same window is bounded by construction and lets a
+# later successful cycle reconcile them without a journal.
+PENDING_INVALIDATION_MAX_AGE = timedelta(days=3)
 MAX_CONCURRENT_REQUESTS = 3
 HISTORY_WINDOW = timedelta(hours=24)
-UNIT = "µg/m³"
 
 Status = Literal["fresh", "stale", "unavailable"]
 IndexStatus = Literal["fresh", "stale", "unavailable", "no_index"]
-
-_SOURCE_TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
-
-INDEX_CATEGORIES: dict[str, tuple[str, str]] = {
-    "Bardzo dobry": ("very-good", "Bardzo dobry"),
-    "Dobry": ("good", "Dobry"),
-    "Umiarkowany": ("moderate", "Umiarkowany"),
-    "Dostateczny": ("sufficient", "Dostateczny"),
-    "Zły": ("poor", "Zły"),
-    "Bardzo zły": ("very-poor", "Bardzo zły"),
-    "Brak indeksu": ("none", "Brak indeksu"),
-}
-_INDEX_CATEGORY_BY_VALUE: dict[int, tuple[str, str]] = {
-    0: ("very-good", "Bardzo dobry"),
-    1: ("good", "Dobry"),
-    2: ("moderate", "Umiarkowany"),
-    3: ("sufficient", "Dostateczny"),
-    4: ("poor", "Zły"),
-    5: ("very-poor", "Bardzo zły"),
-}
-
-
-@dataclass(frozen=True)
-class PollutantSpec:
-    key: str
-    label: str
-    name: str
-    max_value: float
-    primary: bool
-
-
-POLLUTANTS: dict[str, PollutantSpec] = {
-    "pm25": PollutantSpec("pm25", "PM2,5", "pył zawieszony PM2,5", 5_000.0, True),
-    "pm10": PollutantSpec("pm10", "PM10", "pył zawieszony PM10", 5_000.0, True),
-    "no2": PollutantSpec("no2", "NO2", "dwutlenek azotu", 5_000.0, True),
-    "o3": PollutantSpec("o3", "O3", "ozon", 5_000.0, True),
-    "so2": PollutantSpec("so2", "SO2", "dwutlenek siarki", 10_000.0, False),
-    "co": PollutantSpec("co", "CO", "tlenek węgla", 50_000.0, False),
-}
-POLLUTANT_ORDER = ("pm25", "pm10", "no2", "o3", "so2", "co")
-DEFAULT_HISTORY_POLLUTANT = "pm10"
-
-
-@dataclass(frozen=True)
-class SensorConfig:
-    sensor_id: int
-    pollutant: str
-    sensor_code: str
-    averaging_minutes: int = 60
-    measurement_type: str = "automatyczny"
-
-    def __post_init__(self) -> None:
-        if not self.sensor_code.endswith("-1g"):
-            raise ValueError("Only verified automatic hourly GIOŚ channels are supported")
-        if self.averaging_minutes != 60:
-            raise ValueError("GIOŚ sensor mappings must use a 60-minute averaging period")
-        if self.pollutant not in POLLUTANTS:
-            raise ValueError("Unsupported GIOŚ pollutant mapping")
-
-
-@dataclass(frozen=True)
-class StationConfig:
-    station_id: int
-    code: str
-    name: str
-    short_name: str
-    address: str
-    station_type: str
-    station_type_label: str
-    area_type: str
-    area_type_label: str
-    elevation_m: int
-    latitude: float
-    longitude: float
-    sensors: tuple[SensorConfig, ...] = field(default_factory=tuple)
-
-    @property
-    def info_url(self) -> str:
-        return f"https://powietrze.gios.gov.pl/pjp/current/station_details/info/{self.station_id}"
-
-    @property
-    def pollutants(self) -> tuple[str, ...]:
-        return tuple(sensor.pollutant for sensor in self.sensors)
-
-    def sensor_for(self, pollutant: str) -> SensorConfig | None:
-        return next((sensor for sensor in self.sensors if sensor.pollutant == pollutant), None)
-
-
-STATIONS: tuple[StationConfig, ...] = (
-    StationConfig(
-        station_id=789,
-        code="SlBielKossak",
-        name="Bielsko-Biała, ul. Kossak-Szczuckiej",
-        short_name="Kossak-Szczuckiej",
-        address="ul. Kossak-Szczuckiej 19, Bielsko-Biała",
-        station_type="tło",
-        station_type_label="tło miejskie",
-        area_type="miejski",
-        area_type_label="miejski",
-        elevation_m=365,
-        latitude=49.813464,
-        longitude=19.027318,
-        sensors=(
-            SensorConfig(5167, "pm10", "SlBielKossak-PM10-1g"),
-            SensorConfig(5162, "no2", "SlBielKossak-NO2-1g"),
-            SensorConfig(5164, "o3", "SlBielKossak-O3-1g"),
-            SensorConfig(5171, "so2", "SlBielKossak-SO2-1g"),
-        ),
-    ),
-    StationConfig(
-        station_id=10158,
-        code="SlBielPartyz",
-        name="Bielsko-Biała, ul. Partyzantów",
-        short_name="Partyzantów",
-        address="ul. Partyzantów, Bielsko-Biała",
-        station_type="komunikacyjna",
-        station_type_label="stacja komunikacyjna",
-        area_type="miejski",
-        area_type_label="miejski",
-        elevation_m=333,
-        latitude=49.802075,
-        longitude=19.04861,
-        sensors=(
-            SensorConfig(16551, "pm25", "SlBielPartyz-PM2.5-1g"),
-            SensorConfig(33260, "pm10", "SlBielPartyz-PM10-1g"),
-            SensorConfig(16549, "no2", "SlBielPartyz-NO2-1g"),
-            SensorConfig(16550, "co", "SlBielPartyz-CO-1g"),
-        ),
-    ),
-)
-STATIONS_BY_ID = {station.station_id: station for station in STATIONS}
-
-
-@dataclass(frozen=True)
-class AirQualityReading:
-    station_id: int
-    station_code: str
-    sensor_id: int
-    sensor_code: str
-    pollutant: str
-    value: float
-    unit: str
-    averaging_minutes: int
-    observed_at: datetime
-    retrieved_at: datetime
-    source_timestamp: str
-
-
-@dataclass(frozen=True)
-class PollutantIndex:
-    pollutant: str
-    value: int
-    category: str
-    calculated_at: datetime
-    source_data_at: datetime | None
-
-
-@dataclass(frozen=True)
-class AirQualityIndex:
-    station_id: int
-    available: bool
-    value: int | None
-    category: str
-    calculated_at: datetime | None
-    source_data_at: datetime | None
-    critical_pollutant_code: str | None
-    critical_pollutant_label: str | None
-    retrieved_at: datetime
-    pollutant_indices: tuple[PollutantIndex, ...] = ()
-
-
-@dataclass(frozen=True)
-class SensorSeries:
-    readings: tuple[AirQualityReading, ...]
-    invalidations: tuple[datetime, ...]
-    newest_upstream_at: datetime | None
-    latest_missing: bool
 
 
 @dataclass(frozen=True)
@@ -283,328 +113,6 @@ class AirQualityHistory:
         )
 
 
-class LocalTimeError(ValueError):
-    pass
-
-
-class UnsupportedSensorError(ValueError):
-    """A mapped channel is no longer exposed by the current-measurements API."""
-
-
-def parse_warsaw_timestamp(value: Any) -> datetime:
-    """Parse GIOŚ's offset-less local time, rejecting DST-ambiguous wall times."""
-    if not isinstance(value, str):
-        raise LocalTimeError("Missing local timestamp")
-    try:
-        naive = datetime.strptime(value.strip(), _SOURCE_TIME_FORMAT)
-    except ValueError as exc:
-        raise LocalTimeError("Malformed local timestamp") from exc
-    first = naive.replace(tzinfo=WARSAW_TZ, fold=0)
-    second = naive.replace(tzinfo=WARSAW_TZ, fold=1)
-    utc_value = first.astimezone(UTC)
-    if utc_value.astimezone(WARSAW_TZ).replace(tzinfo=None) != naive:
-        raise LocalTimeError("Nonexistent local timestamp during the spring clock change")
-    if first.utcoffset() != second.utcoffset():
-        raise LocalTimeError("Ambiguous local timestamp during the autumn clock change")
-    return utc_value
-
-
-def _parse_optional_local(value: Any) -> datetime | None:
-    if value is None or not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        return parse_warsaw_timestamp(value)
-    except LocalTimeError:
-        return None
-
-
-def _parse_concentration(value: Any, maximum: float) -> float | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    number = float(value)
-    if not math.isfinite(number) or not 0.0 <= number <= maximum:
-        return None
-    return round(number, 1) + 0.0
-
-
-def _parse_index_value(value: Any) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    if not math.isfinite(value) or not 0 <= value <= 5 or int(value) != value:
-        return None
-    return int(value)
-
-
-def _category_for_value(value: int | None) -> tuple[str, str]:
-    if value is None:
-        return ("none", "Brak indeksu")
-    return _INDEX_CATEGORY_BY_VALUE[value]
-
-
-def parse_sensor_payload(
-    payload: Any,
-    station: StationConfig,
-    sensor: SensorConfig,
-    *,
-    retrieved_at: datetime,
-    now: datetime,
-) -> SensorSeries:
-    if not isinstance(payload, dict):
-        raise ValueError("Unexpected GIOŚ response shape")
-    if "error_code" in payload:
-        raise ValueError("GIOŚ returned an error payload")
-    items = payload.get("Lista danych pomiarowych")
-    if not isinstance(items, list):
-        raise ValueError("Missing GIOŚ measurement list")
-
-    spec = POLLUTANTS[sensor.pollutant]
-    by_timestamp: dict[datetime, AirQualityReading] = {}
-    null_timestamps: set[datetime] = set()
-    malformed = 0
-    newest_upstream_at: datetime | None = None
-
-    for item in items:
-        if not isinstance(item, dict):
-            malformed += 1
-            continue
-        if item.get("Kod stanowiska") != sensor.sensor_code:
-            raise ValueError("GIOŚ returned data for an unexpected sensor")
-        try:
-            observed_at = parse_warsaw_timestamp(item.get("Data"))
-        except LocalTimeError:
-            malformed += 1
-            continue
-        if observed_at > now + FUTURE_TOLERANCE:
-            malformed += 1
-            continue
-        newest_upstream_at = max(newest_upstream_at or observed_at, observed_at)
-
-        raw_value = item.get("Wartość")
-        value = _parse_concentration(raw_value, spec.max_value)
-        if value is None:
-            if raw_value is None:
-                null_timestamps.add(observed_at)
-            else:
-                malformed += 1
-            continue
-        if observed_at in by_timestamp:
-            continue
-        by_timestamp[observed_at] = AirQualityReading(
-            station_id=station.station_id,
-            station_code=station.code,
-            sensor_id=sensor.sensor_id,
-            sensor_code=sensor.sensor_code,
-            pollutant=sensor.pollutant,
-            value=value,
-            unit=UNIT,
-            averaging_minutes=sensor.averaging_minutes,
-            observed_at=observed_at,
-            retrieved_at=retrieved_at,
-            source_timestamp=str(item.get("Data")).strip(),
-        )
-
-    if malformed:
-        logger.warning(
-            "GIOŚ sensor %s returned %d malformed or unusable records",
-            sensor.sensor_id,
-            malformed,
-        )
-
-    readings = tuple(sorted(by_timestamp.values(), key=lambda item: item.observed_at))
-    valid_timestamps = set(by_timestamp)
-    invalidations = tuple(
-        sorted(
-            timestamp
-            for timestamp in null_timestamps - valid_timestamps
-            if timestamp <= retrieved_at - INVALIDATION_GRACE
-        )
-    )
-    latest_valid = readings[-1].observed_at if readings else None
-    latest_missing = not readings or (
-        newest_upstream_at is not None
-        and (latest_valid is None or newest_upstream_at > latest_valid)
-    )
-    return SensorSeries(
-        readings=readings,
-        invalidations=invalidations,
-        newest_upstream_at=newest_upstream_at,
-        latest_missing=latest_missing,
-    )
-
-
-def _index_pollutant_fields(pollutant: str) -> tuple[str, str, str]:
-    label = "PM2.5" if pollutant == "pm25" else POLLUTANTS[pollutant].label
-    return (
-        f"Data wykonania obliczeń indeksu dla wskaźnika {label}",
-        f"Wartość indeksu dla wskaźnika {label}",
-        f"Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika {label}",
-    )
-
-
-def parse_index_payload(
-    payload: Any,
-    station: StationConfig,
-    *,
-    retrieved_at: datetime,
-) -> AirQualityIndex:
-    if not isinstance(payload, dict):
-        raise ValueError("Unexpected GIOŚ index response shape")
-    item = payload.get("AqIndex")
-    if not isinstance(item, dict):
-        raise ValueError("Missing GIOŚ index object")
-    station_value = item.get("Identyfikator stacji pomiarowej")
-    if station_value is not None and station_value != station.station_id:
-        raise ValueError("GIOŚ returned an index for an unexpected station")
-
-    value = _parse_index_value(item.get("Wartość indeksu"))
-    calculated_at = _parse_optional_local(item.get("Data wykonania obliczeń indeksu"))
-    status_valid = item.get("Status indeksu ogólnego dla stacji pomiarowej")
-    if status_valid is None:
-        # The all-null envelope used for a station without an index has no status.
-        status_valid = False
-    if not isinstance(status_valid, bool):
-        raise ValueError("Malformed GIOŚ index status")
-
-    available = status_valid and value is not None and calculated_at is not None
-    if calculated_at is not None and calculated_at > retrieved_at + FUTURE_TOLERANCE:
-        raise ValueError("GIOŚ index timestamp is in the future")
-    _, category = _category_for_value(value if available else None)
-
-    pollutant_indices: list[PollutantIndex] = []
-    for pollutant in ("pm10", "pm25", "so2", "no2", "o3"):
-        calculated_key, value_key, source_key = _index_pollutant_fields(pollutant)
-        pollutant_value = _parse_index_value(item.get(value_key))
-        pollutant_calculated = _parse_optional_local(item.get(calculated_key))
-        if (
-            pollutant_calculated is not None
-            and pollutant_calculated > retrieved_at + FUTURE_TOLERANCE
-        ):
-            continue
-        if pollutant_value is not None and pollutant_calculated is not None:
-            _, pollutant_category = _category_for_value(pollutant_value)
-            pollutant_indices.append(
-                PollutantIndex(
-                    pollutant=pollutant,
-                    value=pollutant_value,
-                    category=pollutant_category,
-                    calculated_at=pollutant_calculated,
-                    source_data_at=_parse_optional_local(item.get(source_key)),
-                )
-            )
-
-    critical_code = item.get("Kod zanieczyszczenia krytycznego")
-    critical_label = None
-    if critical_code == "PYL":
-        critical_label = "pył zawieszony"
-    elif critical_code == "OZON":
-        critical_label = "ozon"
-    elif critical_code is not None:
-        critical_code = None
-
-    return AirQualityIndex(
-        station_id=station.station_id,
-        available=available,
-        value=value if available else None,
-        category=category,
-        calculated_at=calculated_at,
-        source_data_at=(
-            _parse_optional_local(
-                item.get(
-                    "Data danych źródłowych, z których policzono wartość indeksu dla wskaźnika st"
-                )
-            )
-            if available
-            else None
-        ),
-        critical_pollutant_code=critical_code if available else None,
-        critical_pollutant_label=critical_label if available else None,
-        retrieved_at=retrieved_at,
-        pollutant_indices=tuple(pollutant_indices),
-    )
-
-
-async def fetch_sensor_series(
-    station: StationConfig,
-    sensor: SensorConfig,
-    now: datetime,
-    *,
-    transport: Any = None,
-) -> SensorSeries:
-    url = f"{SOURCE_API_URL}/data/getData/{sensor.sensor_id}"
-    readings: list[AirQualityReading] = []
-    invalidations: list[datetime] = []
-    newest: datetime | None = None
-    latest_missing = False
-    pages = 1
-    for page in range(MAX_PAGES):
-        try:
-            payload = await fetch_json(
-                url,
-                params={"page": str(page), "size": str(PAGE_SIZE)},
-                timeout_seconds=FETCH_TIMEOUT_SECONDS,
-                total_timeout_seconds=TOTAL_TIMEOUT_SECONDS,
-                max_bytes=MAX_RESPONSE_BYTES,
-                transport=transport,
-            )
-        except UpstreamError as exc:
-            if exc.status_code == 400 and page == 0:
-                raise UnsupportedSensorError(
-                    "Mapped GIOŚ sensor is not available in the current-data API"
-                ) from exc
-            raise
-        if not isinstance(payload, dict):
-            raise ValueError("Unexpected GIOŚ response shape")
-        total_pages = payload.get("totalPages")
-        if page == 0 and isinstance(total_pages, int) and not isinstance(total_pages, bool):
-            if total_pages > MAX_PAGES:
-                raise ValueError("GIOŚ pagination exceeds the safe request bound")
-            pages = max(total_pages, 1)
-        retrieved_at = now
-        series = parse_sensor_payload(
-            payload,
-            station,
-            sensor,
-            retrieved_at=retrieved_at,
-            now=now,
-        )
-        readings.extend(series.readings)
-        invalidations.extend(series.invalidations)
-        if series.newest_upstream_at is not None:
-            newest = max(newest or series.newest_upstream_at, series.newest_upstream_at)
-        latest_missing = latest_missing or series.latest_missing
-        if page + 1 >= pages:
-            break
-
-    merged = {item.observed_at: item for item in readings}
-    ordered = tuple(sorted(merged.values(), key=lambda item: item.observed_at))
-    valid_timestamps = set(merged)
-    latest_valid = ordered[-1].observed_at if ordered else None
-    return SensorSeries(
-        readings=ordered,
-        invalidations=tuple(sorted(set(invalidations) - valid_timestamps)),
-        newest_upstream_at=newest,
-        latest_missing=latest_missing
-        or (newest is not None and (latest_valid is None or newest > latest_valid)),
-    )
-
-
-async def fetch_station_index(
-    station: StationConfig,
-    now: datetime,
-    *,
-    transport: Any = None,
-) -> AirQualityIndex:
-    payload = await fetch_json(
-        f"{SOURCE_API_URL}/aqindex/getIndex/{station.station_id}",
-        params={"page": "0", "size": "20"},
-        timeout_seconds=FETCH_TIMEOUT_SECONDS,
-        total_timeout_seconds=TOTAL_TIMEOUT_SECONDS,
-        max_bytes=MAX_RESPONSE_BYTES,
-        transport=transport,
-    )
-    return parse_index_payload(payload, station, retrieved_at=now)
-
-
 def _status_for(
     *,
     observed_at: datetime | None,
@@ -620,6 +128,31 @@ def _status_for(
     return "fresh"
 
 
+def _latest_valid_reading(
+    candidates: Iterable[AirQualityReading | None],
+    invalidations: Mapping[datetime, datetime],
+) -> AirQualityReading | None:
+    """Choose the newest reading that is not authoritatively invalidated.
+
+    A valid correction with a newer retrieval timestamp supersedes an older
+    invalidation for the same hour. Equal timestamps are treated as invalidated
+    because an authoritative null and a value for one hour must not both win.
+    """
+    by_timestamp: dict[datetime, AirQualityReading] = {}
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        invalidated_at = invalidations.get(candidate.observed_at)
+        if invalidated_at is not None and invalidated_at >= candidate.retrieved_at:
+            continue
+        existing = by_timestamp.get(candidate.observed_at)
+        if existing is None or candidate.retrieved_at > existing.retrieved_at:
+            by_timestamp[candidate.observed_at] = candidate
+    if not by_timestamp:
+        return None
+    return max(by_timestamp.values(), key=lambda item: item.observed_at)
+
+
 @dataclass
 class _ChannelState:
     station: StationConfig
@@ -630,6 +163,9 @@ class _ChannelState:
     failed: bool = False
     latest_missing: bool = False
     unsupported: bool = False
+    # observed_at -> retrieved_at of authoritative invalidations that could not
+    # be written yet. They still govern in-memory reads and are retried later.
+    pending_invalidations: dict[datetime, datetime] = field(default_factory=dict)
 
 
 @dataclass
@@ -667,7 +203,8 @@ class _PublishedState:
     indexes: tuple[_PublishedIndex, ...]
     last_attempt_at: datetime | None
     last_success_at: datetime | None
-    storage_available: bool
+    # (station_id, sensor_id, observed_at) for invalidations not persisted yet.
+    invalidated: frozenset[tuple[int, int, datetime]] = frozenset()
 
 
 class AirQualityService:
@@ -676,7 +213,7 @@ class AirQualityService:
     def __init__(
         self,
         *,
-        store: Any = None,
+        store: AirQualityStore | None = None,
         sensor_fetcher: Callable[
             [StationConfig, SensorConfig, datetime], Awaitable[SensorSeries]
         ] = fetch_sensor_series,
@@ -688,8 +225,6 @@ class AirQualityService:
         concurrency: int = MAX_CONCURRENT_REQUESTS,
     ) -> None:
         if store is None:
-            from .storage import AirQualityStore
-
             store = AirQualityStore.from_env()
         self._store = store
         self._sensor_fetcher = sensor_fetcher
@@ -818,7 +353,11 @@ class AirQualityService:
             ),
             last_attempt_at=self._last_attempt_at,
             last_success_at=self._last_success_at,
-            storage_available=self._storage_available is not False,
+            invalidated=frozenset(
+                (state.station.station_id, state.sensor.sensor_id, observed_at)
+                for state in self._channels.values()
+                for observed_at in state.pending_invalidations
+            ),
         )
 
     async def _guarded(
@@ -870,15 +409,34 @@ class AirQualityService:
             logger.warning("GIOŚ sensor %s refresh failed", state.sensor.sensor_id, exc_info=True)
             return False
 
-        if series.readings or series.invalidations:
+        cutoff = now - PENDING_INVALIDATION_MAX_AGE
+        invalidated = {
+            observed_at: retrieved_at
+            for observed_at, retrieved_at in state.pending_invalidations.items()
+            if observed_at >= cutoff
+        }
+        for observed_at in series.invalidations:
+            if observed_at >= cutoff:
+                invalidated[observed_at] = now
+
+        # A valid correction with a newer retrieval clears an invalidation for
+        # the same hour. This mirrors the storage upsert rule and keeps the
+        # in-memory state from hiding a correction that is already trustworthy.
+        for item in series.readings:
+            invalidated_at = invalidated.get(item.observed_at)
+            if invalidated_at is not None and item.retrieved_at > invalidated_at:
+                del invalidated[item.observed_at]
+
+        attempted = bool(series.readings or invalidated)
+        persisted = False
+        if attempted:
             try:
                 await asyncio.to_thread(
                     self._store.save_batch,
                     state.station.station_id,
                     state.sensor.sensor_id,
                     series.readings,
-                    series.invalidations,
-                    retrieved_at=now,
+                    sorted(invalidated.items()),
                 )
             except Exception:
                 was_available = self._storage_available is not False
@@ -891,29 +449,17 @@ class AirQualityService:
                 else:
                     logger.debug("GIOŚ persistence still unavailable")
             else:
+                persisted = True
                 self._cycle_storage_ok = True
 
-        latest = series.readings[-1] if series.readings else None
-        if latest is not None and (
-            state.reading is None or latest.observed_at >= state.reading.observed_at
-        ):
-            state.reading = latest
-        if state.reading is not None and state.reading.observed_at in set(series.invalidations):
-            try:
-                replacement = await asyncio.to_thread(
-                    self._store.latest,
-                    state.station.station_id,
-                    state.sensor.sensor_id,
-                )
-            except Exception:
-                replacement = None
-                self._cycle_storage_failed = True
-                logger.debug(
-                    "Failed to reload GIOŚ sensor %s after invalidation",
-                    state.sensor.sensor_id,
-                    exc_info=True,
-                )
-            state.reading = replacement
+        # Publication must not depend on whether the write succeeded. The
+        # current series and the in-memory state are the only trusted sources;
+        # never reload the stale database row that the invalidation targets.
+        state.reading = _latest_valid_reading(
+            (state.reading, *series.readings),
+            invalidated,
+        )
+        state.pending_invalidations = {} if persisted or not attempted else dict(invalidated)
         state.latest_missing = series.latest_missing
         state.failed = False
         state.last_success_at = now
@@ -954,7 +500,7 @@ class AirQualityService:
         now = self._clock()
         published = self._published
         if published is None:
-            published = _PublishedState((), (), None, None, True)
+            published = _PublishedState((), (), None, None)
         channels_by_sensor = {channel.sensor.sensor_id: channel for channel in published.channels}
         indexes_by_station = {index.station.station_id: index for index in published.indexes}
         stations: list[StationSnapshot] = []
@@ -979,7 +525,10 @@ class AirQualityService:
             stations=tuple(stations),
             last_attempt_at=published.last_attempt_at,
             last_success_at=published.last_success_at,
-            storage_available=published.storage_available,
+            # Measurements and indices stay atomic in the published snapshot,
+            # while storage health reflects the latest read/write outcome even
+            # between provider collection cycles.
+            storage_available=self._storage_available is not False,
             captured_at=now,
         )
 
@@ -1034,6 +583,7 @@ class AirQualityService:
         await self.start()
         series: list[tuple[StationConfig, tuple[AirQualityReading, ...]]] = []
         storage_available = True
+        invalidated_at_start = self._published_invalidations()
         for station in STATIONS:
             sensor = station.sensor_for(pollutant)
             if sensor is None:
@@ -1055,6 +605,14 @@ class AirQualityService:
                 else:
                     logger.debug("GIOŚ history storage still unavailable")
                 readings = []
+            # A write may have failed, leaving a stale invalidated row in
+            # SQLite. Pending invalidations still govern what may be shown.
+            invalidated = invalidated_at_start | self._published_invalidations()
+            readings = [
+                item
+                for item in readings
+                if (station.station_id, sensor.sensor_id, item.observed_at) not in invalidated
+            ]
             series.append((station, tuple(readings)))
         if not self._last_write_failed:
             self._set_storage_available(storage_available)
@@ -1065,6 +623,10 @@ class AirQualityService:
             series=tuple(series),
             storage_available=storage_available,
         )
+
+    def _published_invalidations(self) -> frozenset[tuple[int, int, datetime]]:
+        published = self._published
+        return published.invalidated if published is not None else frozenset()
 
     def health(self) -> dict[str, str]:
         storage = "ok" if self._storage_available is not False else "unavailable"

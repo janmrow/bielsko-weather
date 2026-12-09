@@ -7,16 +7,16 @@ from typing import Any
 
 import httpx
 
-from app.air_quality import (
+from app.air_quality import AirQualityService
+from app.forecast import ForecastService
+from app.gios import (
     STATIONS,
     UNIT,
     AirQualityIndex,
     AirQualityReading,
-    AirQualityService,
     SensorSeries,
 )
-from app.forecast import ForecastService
-from app.main import create_app
+from app.main import _lifespan, create_app
 from app.storage import AirQualityStore, ObservationStore
 from app.weather import WeatherService
 
@@ -342,3 +342,66 @@ def test_air_quality_storage_failure_is_distinct_from_empty(tmp_path: Path) -> N
 
     assert api["storage"]["status"] == "unavailable"
     assert "Historia jakości powietrza jest chwilowo niedostępna" in page
+
+
+def test_current_history_and_readyz_share_the_same_storage_health(
+    tmp_path: Path,
+) -> None:
+    clock = Clock()
+
+    class FlakyStore(AirQualityStore):
+        fail_history = False
+
+        def history(self, *args: Any, **kwargs: Any) -> list[AirQualityReading]:
+            if self.fail_history:
+                raise RuntimeError("injected read failure")
+            return super().history(*args, **kwargs)
+
+    store = FlakyStore(tmp_path / "shared.sqlite3")
+    air = AirQualityService(
+        store=store,
+        sensor_fetcher=sensor_fetcher,
+        index_fetcher=index_fetcher,
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
+    app = make_app(tmp_path, clock)
+    app.state.air_quality = air
+
+    async def scenario() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+        async with _lifespan(app):
+            await air.refresh()
+            current_before = (await get(app, "/api/air-quality/current")).json()
+            current_measurements = [
+                measurement["value"]
+                for station in current_before["stations"]
+                for measurement in station["measurements"]
+            ]
+
+            store.fail_history = True
+            failed_history = (await get(app, "/api/air-quality/history?pollutant=pm10")).json()
+            current_during = (await get(app, "/api/air-quality/current")).json()
+            ready_during = (await get(app, "/readyz")).json()
+
+            assert current_before["storage"]["status"] == "ok"
+            assert failed_history["storage"]["status"] == "unavailable"
+            assert current_during["storage"]["status"] == "unavailable"
+            assert ready_during["checks"]["storage"]["air_quality"] == "unavailable"
+            assert [
+                measurement["value"]
+                for station in current_during["stations"]
+                for measurement in station["measurements"]
+            ] == current_measurements
+
+            store.fail_history = False
+            recovered_history = (await get(app, "/api/air-quality/history?pollutant=pm10")).json()
+            current_after = (await get(app, "/api/air-quality/current")).json()
+            ready_after = (await get(app, "/readyz")).json()
+            return failed_history, current_after, recovered_history, ready_after
+
+    failed_history, current_after, recovered_history, ready_after = asyncio.run(scenario())
+
+    assert failed_history["storage"]["status"] == "unavailable"
+    assert recovered_history["storage"]["status"] == "ok"
+    assert current_after["storage"]["status"] == "ok"
+    assert ready_after["checks"]["storage"]["air_quality"] == "ok"

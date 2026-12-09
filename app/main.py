@@ -13,8 +13,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .air_quality import (
-    DEFAULT_HISTORY_POLLUTANT,
-    POLLUTANTS,
     AirQualityService,
 )
 from .air_quality import (
@@ -26,6 +24,7 @@ from .air_quality import (
 from .charts import DEFAULT_METRIC, HISTORY_METRICS
 from .collector import WeatherCollector
 from .forecast import ForecastService, forecast_to_api
+from .gios import DEFAULT_HISTORY_POLLUTANT, POLLUTANTS
 from .history import HISTORY_WINDOW, build_history_window, history_to_api
 from .presentation import build_dashboard_context
 from .weather import Observation, WeatherService, snapshot_to_api
@@ -131,14 +130,6 @@ def create_app(
             return [], False
         return observations, True
 
-    async def read_forecast(
-        forecast_service: ForecastService,
-    ) -> Any:
-        snapshot_method = getattr(forecast_service, "snapshot", None)
-        if callable(snapshot_method):
-            return await snapshot_method()
-        return await forecast_service.get_forecast()
-
     @app.get("/", response_class=HTMLResponse)
     async def index(request: Request) -> HTMLResponse:
         metric = request.query_params.get("metric", DEFAULT_METRIC)
@@ -154,7 +145,7 @@ def create_app(
         forecast_service: ForecastService = request.app.state.forecast
         air_service: AirQualityService = request.app.state.air_quality
         weather_snapshot = await weather.snapshot()
-        forecast_snapshot = await read_forecast(forecast_service)
+        forecast_snapshot = await forecast_service.snapshot()
         air_snapshot = await air_service.snapshot()
         now = weather.now()
         start = now - HISTORY_WINDOW
@@ -212,7 +203,7 @@ def create_app(
 
     @app.get("/api/weather/forecast")
     async def weather_forecast(request: Request, response: Response) -> dict[str, Any]:
-        snapshot = await read_forecast(request.app.state.forecast)
+        snapshot = await request.app.state.forecast.snapshot()
         response.headers["Cache-Control"] = "no-store"
         return forecast_to_api(snapshot)
 
