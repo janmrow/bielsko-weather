@@ -37,7 +37,7 @@ Nginx na [::]:<port publiczny>  ->  127.0.0.1:18080
   Certbota, Cloudflare ani własnych certyfikatów, jeśli managed HTTPS Mikrusa
   działa.
 - SQLite i backupy są poza katalogami wydań.
-- GitHub Actions buduje/instaluje dokładnie ten commit, który przeszedł CI.
+- GitHub Actions uruchamia przygotowanie dokładnie tego commita, który przeszedł CI.
 
 ## Wymagania
 
