@@ -905,7 +905,14 @@ def test_bootstrap_installs_root_owned_helpers_and_a_fixed_sudoers_rule():
     )
     assert 'install -o root -g "$SERVICE_GROUP" -m 0640' in bootstrap
     assert 'install -d -o root -g root -m 0755 "$APP_ROOT"' in bootstrap
+    # The releases parent stays root-owned, group-writable and sticky: the
+    # deploy user may create candidates there, but the sticky bit plus root
+    # ownership stops it from renaming or deleting a root-owned activated
+    # release. The deploy user must not own the releases directory itself.
     assert 'install -d -o root -g "$DEPLOY_GROUP" -m 1775 "$RELEASES_DIR"' in bootstrap
+    assert (
+        'install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$RELEASES_DIR"' not in bootstrap
+    )
     # The runtime account is never granted sudo.
     sudoers_block = bootstrap.split('cat > "$STAGE_DIR/sudoers" <<EOF', 1)[1].split("EOF", 1)[0]
     assert "$SERVICE_USER" not in sudoers_block
