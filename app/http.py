@@ -13,7 +13,7 @@ import httpx
 
 from .refresh import MAX_RETRY_AFTER_SECONDS
 
-DEFAULT_USER_AGENT = "BielskoWeather/0.4"
+DEFAULT_USER_AGENT = "BielskoWeather/0.4.0"
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 10.0
 _JSON_CONTENT_TYPES = frozenset({"application/json", "application/ld+json"})
 _DELAY_SECONDS = re.compile(r"[0-9]+")
@@ -53,9 +53,10 @@ def _parse_retry_after(value: str | None, now: datetime) -> float | None:
     if not text:
         return None
     if _DELAY_SECONDS.fullmatch(text):
-        if len(text) > 20:
+        significant = text.lstrip("0") or "0"
+        if len(significant) > 20:
             return MAX_RETRY_AFTER_SECONDS
-        return min(float(int(text)), MAX_RETRY_AFTER_SECONDS)
+        return min(float(int(significant)), MAX_RETRY_AFTER_SECONDS)
     try:
         retry_at = parsedate_to_datetime(text)
     except (TypeError, ValueError, OverflowError):
@@ -95,6 +96,9 @@ async def fetch_json(
     """Fetch one fixed JSON/JSON-LD resource with bounded time, size and redirects."""
     if max_bytes <= 0:
         raise ValueError("max_bytes must be positive")
+    # The application makes only tens of provider requests per hour. A
+    # short-lived client keeps ownership, cancellation and test transport
+    # injection simple; the TLS setup cost is negligible at this volume.
     request_headers = {"User-Agent": DEFAULT_USER_AGENT}
     if headers:
         request_headers.update(headers)

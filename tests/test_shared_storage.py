@@ -201,6 +201,46 @@ def test_busy_timeout_survives_transient_lock_contention(tmp_path: Path) -> None
     assert store.latest() is not None
 
 
+def _initialize_stores_in_parallel(path: Path, workers: int = 4) -> None:
+    barrier = threading.Barrier(workers)
+
+    def initialize(store: ObservationStore | AirQualityStore) -> None:
+        barrier.wait()
+        store.initialize()
+
+    stores: list[ObservationStore | AirQualityStore] = [
+        ObservationStore(path) if index % 2 == 0 else AirQualityStore(path)
+        for index in range(workers)
+    ]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(initialize, store) for store in stores]
+        for future in futures:
+            future.result(timeout=30)
+
+
+def test_repeated_parallel_schema_initialization_never_reports_a_locked_database(
+    tmp_path: Path,
+) -> None:
+    """Parallel schema setup on one database file must never fail with a lock.
+
+    Both stores switch the journal to WAL, which needs an exclusive lock. The
+    setup is therefore serialized process-wide; without that serialization the
+    parallel initialization intermittently fails with "database is locked".
+    Every iteration uses a fresh file so the journal mode is really switched.
+    """
+    failures: list[str] = []
+    for iteration in range(40):
+        path = tmp_path / f"parallel-{iteration}.sqlite3"
+        try:
+            _initialize_stores_in_parallel(path)
+        except BaseException as exc:  # pragma: no cover - failure evidence
+            failures.append(f"{iteration}: {type(exc).__name__}: {exc}")
+
+    assert failures == []
+    names = table_names(tmp_path / "parallel-0.sqlite3")
+    assert {"observations", "air_quality_observations"} <= names
+
+
 def test_cross_provider_services_share_one_database_without_false_failures(
     tmp_path: Path,
 ) -> None:

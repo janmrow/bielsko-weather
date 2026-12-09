@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.air_quality import AirQualityService
+from app.air_quality import PENDING_INVALIDATION_MAX_AGE, AirQualityService
 from app.gios import (
     STATIONS,
     UNIT,
@@ -257,6 +258,85 @@ def test_pending_invalidation_is_reconciled_after_storage_recovers(tmp_path: Pat
     assert history_values(air) == [5.0]
 
 
+def test_a_retried_invalidation_keeps_its_original_retrieval_timestamp(
+    tmp_path: Path,
+) -> None:
+    """A pending invalidation is retried with the timestamp it was created with.
+
+    Re-stamping it would let a later retry retract a correction that was
+    persisted in between, because the correction would look older than the
+    invalidation.
+    """
+    clock = Clock()
+    path = tmp_path / "air.sqlite3"
+    store = SwitchableStore(path)
+    invalidated = HOUR - timedelta(hours=1)
+    fetcher = Pm10Fetcher(
+        series((reading(invalidated, 10.0, BASE_TIME),)),
+        series((), (invalidated,)),
+        series(()),
+    )
+    air = service(store, fetcher, clock)
+    asyncio.run(air.refresh())
+
+    store.fail_writes = True
+    clock.advance(timedelta(minutes=30))
+    asyncio.run(air.refresh())
+    assert history_values(air) == []
+
+    store.fail_writes = False
+    clock.advance(timedelta(minutes=30))
+    asyncio.run(air.refresh())
+
+    connection = sqlite3.connect(path)
+    try:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            """
+            SELECT invalidated, retrieved_at_us
+            FROM air_quality_observations
+            WHERE station_id = ? AND sensor_id = ? AND observed_at_us = ?
+            """,
+            (789, 5167, int(invalidated.timestamp() * 1_000_000)),
+        ).fetchone()
+    finally:
+        connection.close()
+
+    assert row is not None
+    assert row["invalidated"] == 1
+    # The original retrieval time of the invalidation, not the retry time.
+    assert row["retrieved_at_us"] == int(
+        (BASE_TIME + timedelta(minutes=30)).timestamp() * 1_000_000
+    )
+
+
+def test_an_invalidation_older_than_the_retention_window_is_dropped(
+    tmp_path: Path,
+) -> None:
+    """Pending invalidations stay bounded to the GIOŚ series window."""
+    clock = Clock()
+    store = SwitchableStore(tmp_path / "air.sqlite3")
+    stale = BASE_TIME - PENDING_INVALIDATION_MAX_AGE - timedelta(hours=1)
+    fetcher = Pm10Fetcher(
+        series((reading(stale, 10.0, BASE_TIME),)),
+        series((), (stale,)),
+    )
+    air = service(store, fetcher, clock)
+    asyncio.run(air.refresh())
+
+    store.fail_writes = True
+    clock.advance(timedelta(minutes=30))
+    asyncio.run(air.refresh())
+
+    # The hour is outside the retention window, so it is neither applied nor
+    # kept for a later retry.
+    assert pm10_snapshot(air).reading is not None
+    assert pm10_snapshot(air).reading.value == 10.0
+    latest = store.latest(789, 5167)
+    assert latest is not None
+    assert latest.value == 10.0
+
+
 def test_a_failed_follow_up_refresh_keeps_the_degraded_but_honest_state(
     tmp_path: Path,
 ) -> None:
@@ -384,6 +464,132 @@ def test_a_newer_correction_supersedes_a_pending_invalidation(tmp_path: Path) ->
     assert pm10_snapshot(air).reading is not None
     assert pm10_snapshot(air).reading.value == 12.5
     assert history_values(air) == [12.5]
+
+
+def test_same_retrieval_timestamp_keeps_the_invalidation_authoritative(
+    tmp_path: Path,
+) -> None:
+    """A value and an authoritative null for one hour never both win.
+
+    Both carry the same retrieval timestamp, so the invalidation governs the
+    hour: the measurement stays hidden in the API, in the history and in the
+    database row itself.
+    """
+    clock = Clock()
+    store = SwitchableStore(tmp_path / "air.sqlite3")
+    observed_at = HOUR - timedelta(hours=1)
+    fetcher = Pm10Fetcher(
+        series((reading(observed_at, 10.0, BASE_TIME),), (observed_at,)),
+        series((reading(observed_at, 10.0, BASE_TIME),), (observed_at,)),
+    )
+    air = service(store, fetcher, clock)
+
+    asyncio.run(air.refresh())
+
+    channel = pm10_snapshot(air)
+    assert channel.reading is None
+    assert channel.status == "unavailable"
+    assert history_values(air) == []
+    assert store.latest(789, 5167) is None
+
+
+def test_an_unpersisted_invalidation_is_lost_after_a_restart(tmp_path: Path) -> None:
+    """The documented restart limitation of the journal-less invalidation.
+
+    An invalidation that could not be written lives in process memory only.
+    After a restart the stale database row returns until the next successful
+    GIOŚ cycle repeats the invalidation. README and docs/operations.md
+    describe this boundary explicitly.
+    """
+    clock = Clock()
+    path = tmp_path / "air.sqlite3"
+    store = SwitchableStore(path)
+    observed_at = HOUR - timedelta(hours=1)
+    fetcher = Pm10Fetcher(
+        series((reading(observed_at, 10.0, BASE_TIME),)),
+        series((), (observed_at,)),
+    )
+    air = service(store, fetcher, clock)
+    asyncio.run(air.refresh())
+    assert store.latest(789, 5167) is not None
+
+    store.fail_writes = True
+    clock.advance(timedelta(minutes=30))
+    asyncio.run(air.refresh())
+    assert history_values(air) == []
+    assert pm10_snapshot(air).reading is None
+
+    restarted = service(SwitchableStore(path), Pm10Fetcher(series()), clock)
+    channel = pm10_snapshot(restarted)
+    assert channel.reading is not None
+    assert channel.reading.value == 10.0
+    assert history_values(restarted) == [10.0]
+
+
+def test_history_hides_a_pending_invalidation_before_the_cycle_publishes(
+    tmp_path: Path,
+) -> None:
+    """A slow sibling must not reopen the race between write failure and publish."""
+    clock = Clock()
+    store = SwitchableStore(tmp_path / "air.sqlite3")
+    observed_at = HOUR - timedelta(hours=1)
+
+    class RaceFetcher:
+        def __init__(self) -> None:
+            self.pm10_calls = 0
+            self.block_sibling = False
+            self.blocked = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def __call__(self, station: Any, sensor: Any, now: datetime) -> SensorSeries:
+            if station.station_id != 789:
+                return SensorSeries((), (), None, False)
+            if sensor.pollutant == "pm10":
+                self.pm10_calls += 1
+                if self.pm10_calls == 1:
+                    return SensorSeries((reading(observed_at, 10.0, now),), (), now, False)
+                return SensorSeries((), (observed_at,), now, True)
+            if sensor.pollutant == "no2" and self.block_sibling:
+                self.blocked.set()
+                await self.release.wait()
+            return SensorSeries((), (), None, False)
+
+    fetcher = RaceFetcher()
+    air = AirQualityService(
+        store=store,
+        sensor_fetcher=fetcher,
+        index_fetcher=failing_index,
+        clock=clock,
+        monotonic=clock.monotonic,
+    )
+    asyncio.run(air.refresh())
+
+    async def scenario() -> list[float]:
+        store.fail_writes = True
+        fetcher.block_sibling = True
+        clock.advance(timedelta(minutes=30))
+        refresh = asyncio.create_task(air.refresh())
+        try:
+            await asyncio.wait_for(fetcher.blocked.wait(), timeout=1.0)
+            for _ in range(1000):
+                if air._pending_invalidations():  # noqa: SLF001 - observing interleaving
+                    break
+                await asyncio.sleep(0)
+            else:
+                raise AssertionError("the invalidation was not recorded before publication")
+            history = await air.history("pm10", BASE_TIME - timedelta(hours=6), BASE_TIME)
+            return [
+                item.value
+                for station, readings in history.series
+                if station.station_id == 789
+                for item in readings
+            ]
+        finally:
+            fetcher.release.set()
+            await refresh
+
+    assert asyncio.run(scenario()) == []
+    assert history_values(air) == []
 
 
 def test_snapshot_storage_status_is_not_stuck_on_the_last_publication(tmp_path: Path) -> None:

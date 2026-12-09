@@ -1,3 +1,5 @@
+"""GIOŚ service lifecycle, atomic publication and public serialization."""
+
 from __future__ import annotations
 
 import asyncio
@@ -583,7 +585,7 @@ class AirQualityService:
         await self.start()
         series: list[tuple[StationConfig, tuple[AirQualityReading, ...]]] = []
         storage_available = True
-        invalidated_at_start = self._published_invalidations()
+        invalidated_at_start = self._published_invalidations() | self._pending_invalidations()
         for station in STATIONS:
             sensor = station.sensor_for(pollutant)
             if sensor is None:
@@ -607,7 +609,11 @@ class AirQualityService:
                 readings = []
             # A write may have failed, leaving a stale invalidated row in
             # SQLite. Pending invalidations still govern what may be shown.
-            invalidated = invalidated_at_start | self._published_invalidations()
+            invalidated = (
+                invalidated_at_start
+                | self._published_invalidations()
+                | self._pending_invalidations()
+            )
             readings = [
                 item
                 for item in readings
@@ -627,6 +633,16 @@ class AirQualityService:
     def _published_invalidations(self) -> frozenset[tuple[int, int, datetime]]:
         published = self._published
         return published.invalidated if published is not None else frozenset()
+
+    def _pending_invalidations(self) -> frozenset[tuple[int, int, datetime]]:
+        # Channel refresh updates this state before the cycle-level publication.
+        # Reading it synchronously in the event loop closes the small window in
+        # which a history request could otherwise see an already-invalidated row.
+        return frozenset(
+            (state.station.station_id, state.sensor.sensor_id, observed_at)
+            for state in self._channels.values()
+            for observed_at in state.pending_invalidations
+        )
 
     def health(self) -> dict[str, str]:
         storage = "ok" if self._storage_available is not False else "unavailable"

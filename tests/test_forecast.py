@@ -894,6 +894,43 @@ def test_stale_and_partial_are_reported_as_separate_facts() -> None:
     assert view["is_partial"] is True
 
 
+def test_the_dashboard_and_the_api_report_the_same_forecast_coverage() -> None:
+    """The panel and the API must describe one forecast horizon identically.
+
+    The API has no separate request clock, so the coverage is derived from the
+    instant the snapshot was captured. The dashboard therefore has to use the
+    same instant even when the caller passes a later one.
+    """
+    snapshot = forecast_snapshot(
+        forecast_payload(
+            hourly_count=20,
+            hourly_start=datetime(2026, 12, 8, 18, tzinfo=UTC),
+            daily_count=3,
+        )
+    )
+    api = forecast_to_api(snapshot)
+    view = build_forecast_view(snapshot, snapshot.captured_at + timedelta(minutes=56))
+
+    assert api["coverage"]["hourly_count"] == 20
+    assert api["coverage"]["missing_hourly_count"] == 4
+    assert api["coverage"]["daily_count"] == 3
+    assert api["coverage"]["missing_daily_count"] == 2
+    assert api["coverage"]["partial"] is True
+    assert api["coverage"]["complete"] is False
+
+    assert view["coverage"].observed_hourly_count == api["coverage"]["hourly_count"]
+    assert view["coverage"].observed_daily_count == api["coverage"]["daily_count"]
+    assert view["coverage"].missing_hourly_count == api["coverage"]["missing_hourly_count"]
+    assert view["coverage"].missing_daily_count == api["coverage"]["missing_daily_count"]
+    assert view["coverage"].expected_hourly_count == api["coverage"]["expected_hourly_count"]
+    assert view["coverage"].expected_daily_count == api["coverage"]["expected_daily_count"]
+    assert view["coverage"].partial == api["coverage"]["partial"]
+    assert view["coverage"].complete == api["coverage"]["complete"]
+    assert view["is_partial"] is api["coverage"]["partial"]
+    assert "20 z 24 godzin" in view["coverage_label"]
+    assert "3 z 5 dni" in view["coverage_label"]
+
+
 def test_coverage_across_spring_and_autumn_dst_transitions() -> None:
     spring_now = datetime(2026, 3, 29, 0, 30, tzinfo=UTC)
     spring = forecast_snapshot(
