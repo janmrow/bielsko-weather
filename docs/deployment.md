@@ -410,8 +410,8 @@ musi mieć do nich bezpieczny dostęp.
   przyjmują wyłącznie zwalidowany SHA lub plik backupu; nie przyjmują dowolnych
   ścieżek ani poleceń powłoki.
 - Użytkownik runtime `bielsko-weather` nie ma sudo i ma prawo zapisu tylko do
-  danych, backupów i stanu healthcheck. Nie może modyfikować kodu wydania,
-  jednostek systemd ani konfiguracji.
+  danych aplikacji oraz katalogu backupów. Stan healthcheck jest root-owned.
+  Nie może modyfikować kodu wydania, jednostek systemd ani konfiguracji.
 - Użytkownik wdrożeniowy, który może przygotować kod, może wykonać ten kod jako
   runtime. To nieunikniona granica zaufania; nie jest to izolacja przed
   złośliwym administratorem serwera.
