@@ -7,8 +7,8 @@ from typing import Any
 
 import pytest
 
-from app import air_quality
-from app.air_quality import (
+from app import gios
+from app.gios import (
     MAX_PAGES,
     POLLUTANTS,
     STATIONS,
@@ -318,7 +318,7 @@ def test_bounded_pagination_merges_pages(monkeypatch: pytest.MonkeyPatch) -> Non
         calls.append(int(params["page"]))
         return page_zero if params["page"] == "0" else page_one
 
-    monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
+    monkeypatch.setattr(gios, "fetch_json", fake_fetch)
     result = asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
 
     assert calls == [0, 1]
@@ -329,7 +329,7 @@ def test_pagination_above_the_safe_bound_is_rejected(monkeypatch: pytest.MonkeyP
     async def fake_fetch(url: str, **kwargs: Any) -> Any:
         return {"Lista danych pomiarowych": [], "totalPages": MAX_PAGES + 1}
 
-    monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
+    monkeypatch.setattr(gios, "fetch_json", fake_fetch)
     with pytest.raises(ValueError):
         asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
 
@@ -361,7 +361,7 @@ def test_transient_http_404_is_not_classified_as_permanently_unsupported(
     async def fake_fetch(url: str, **kwargs: Any) -> Any:
         raise UpstreamError("not found", status_code=404)
 
-    monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
+    monkeypatch.setattr(gios, "fetch_json", fake_fetch)
     with pytest.raises(UpstreamError):
         asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
 
@@ -387,7 +387,7 @@ def test_http_400_on_a_later_page_does_not_disable_the_channel(
             return page_zero
         raise UpstreamError("transient bad request", status_code=400)
 
-    monkeypatch.setattr(air_quality, "fetch_json", fake_fetch)
+    monkeypatch.setattr(gios, "fetch_json", fake_fetch)
     with pytest.raises(UpstreamError):
         asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
 
@@ -399,3 +399,49 @@ def test_future_sub_index_timestamp_is_ignored() -> None:
 
     assert index.available is True
     assert "pm10" not in {entry.pollutant for entry in index.pollutant_indices}
+
+
+def test_an_older_null_page_does_not_mark_a_newer_valid_measurement_as_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    page_zero = {
+        "Lista danych pomiarowych": [
+            {
+                "Kod stanowiska": "SlBielKossak-PM10-1g",
+                "Data": "2026-12-08 19:00:00",
+                "Wartość": 20,
+            }
+        ],
+        "totalPages": 2,
+    }
+    page_one = {
+        "Lista danych pomiarowych": [
+            {
+                "Kod stanowiska": "SlBielKossak-PM10-1g",
+                "Data": "2026-12-08 18:00:00",
+                "Wartość": None,
+            },
+            {
+                "Kod stanowiska": "SlBielKossak-PM10-1g",
+                "Data": "2026-12-08 17:00:00",
+                "Wartość": 3,
+            },
+        ],
+        "totalPages": 2,
+    }
+
+    async def fake_fetch(url: str, *, params: dict[str, str], **kwargs: Any) -> Any:
+        return page_zero if params["page"] == "0" else page_one
+
+    monkeypatch.setattr(gios, "fetch_json", fake_fetch)
+    result = asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
+
+    assert [reading.value for reading in result.readings] == [3.0, 20.0]
+    assert [reading.observed_at for reading in result.readings] == [
+        datetime(2026, 12, 8, 16, tzinfo=UTC),
+        datetime(2026, 12, 8, 18, tzinfo=UTC),
+    ]
+    # The newer 18:00Z observation is a valid measurement. The older page's
+    # null at 17:00Z is an invalidation, not evidence that 18:00Z is missing.
+    assert result.invalidations == (datetime(2026, 12, 8, 17, tzinfo=UTC),)
+    assert result.latest_missing is False

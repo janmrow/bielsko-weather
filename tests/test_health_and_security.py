@@ -7,8 +7,9 @@ from typing import Any
 
 import httpx
 
-from app.air_quality import AirQualityIndex, AirQualityService, SensorSeries
+from app.air_quality import AirQualityService
 from app.forecast import ForecastService
+from app.gios import AirQualityIndex, SensorSeries
 from app.main import _lifespan, create_app
 from app.storage import AirQualityStore, ObservationStore
 from app.weather import WeatherService
@@ -126,6 +127,53 @@ def test_readyz_reports_503_when_the_collector_is_stopped(tmp_path: Path) -> Non
     assert ready.status_code == 503
     assert ready.json()["status"] == "not_ready"
     assert set(ready.json()["checks"]["collector"].values()) == {"stopped"}
+
+
+def test_a_successful_retrieval_is_not_the_same_signal_as_fresh_data(
+    tmp_path: Path,
+) -> None:
+    async def old_but_valid_weather() -> dict[str, Any]:
+        return {
+            "id_stacji": "12600",
+            "data_pomiaru": "2026-12-08",
+            "godzina_pomiaru": "15",
+            "temperatura": "0.6",
+        }
+
+    clock = Clock()
+    app = create_app(
+        WeatherService(
+            store=ObservationStore(tmp_path / "weather.sqlite3"),
+            fetch_json=old_but_valid_weather,
+            clock=clock,
+            monotonic=clock.monotonic,
+        ),
+        ForecastService(
+            fetch_json=failing_weather,
+            clock=clock,
+            monotonic=clock.monotonic,
+        ),
+        AirQualityService(
+            store=AirQualityStore(tmp_path / "air.sqlite3"),
+            sensor_fetcher=failing_sensor,
+            index_fetcher=failing_index,
+            clock=clock,
+            monotonic=clock.monotonic,
+        ),
+    )
+
+    async def scenario() -> tuple[httpx.Response, httpx.Response]:
+        async with _lifespan(app):
+            for _ in range(20):
+                await asyncio.sleep(0)
+            return await get(app, "/readyz"), await get(app, "/api/weather/current")
+
+    ready, current = asyncio.run(scenario())
+
+    assert ready.status_code == 200
+    assert ready.json()["checks"]["providers"]["imgw"] in {"ok", "degraded"}
+    assert current.json()["status"] == "stale"
+    assert current.json()["observed_at"] == "2026-12-08T16:00:00+01:00"
 
 
 def test_degraded_storage_does_not_make_the_service_unready(tmp_path: Path) -> None:

@@ -5,12 +5,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from app.air_quality import (
+from app.air_quality import AirQualityService, history_to_api
+from app.gios import (
     STATIONS,
     UNIT,
     AirQualityIndex,
     AirQualityReading,
-    AirQualityService,
     SensorSeries,
     UnsupportedSensorError,
 )
@@ -179,6 +179,7 @@ def test_partial_failure_keeps_other_channels_and_previous_values(tmp_path: Path
     assert no2.reading.value == 99.0
     assert no2.status == "fresh"
     assert kossak.index.retrieval_failed is True
+    assert service.health()["provider"] == "degraded"
 
 
 def test_retry_after_defers_the_next_refresh(tmp_path: Path) -> None:
@@ -386,6 +387,10 @@ def test_history_storage_failure_is_explicit(tmp_path: Path) -> None:
 
     assert history.storage_available is False
     assert all(readings == () for _, readings in history.series)
+    assert service.health()["storage"] == "unavailable"
+    payload = history_to_api(history)
+    assert payload["storage"]["status"] == "unavailable"
+    assert all(station["coverage"]["status"] == "empty" for station in payload["stations"])
 
 
 def test_refresh_respects_the_bounded_concurrency_limit(tmp_path: Path) -> None:

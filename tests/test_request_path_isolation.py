@@ -8,8 +8,9 @@ from typing import Any
 
 import httpx
 
-from app.air_quality import AirQualityIndex, AirQualityService, SensorSeries
+from app.air_quality import AirQualityService
 from app.forecast import ForecastService
+from app.gios import AirQualityIndex, SensorSeries
 from app.main import _lifespan, create_app
 from app.storage import AirQualityStore, ObservationStore
 from app.weather import WeatherService
