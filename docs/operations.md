@@ -1,229 +1,380 @@
-# Operacje i gotowość do Milestone 4
+# Operacje
 
-Ten dokument opisuje wymagania uruchomieniowe, sygnały diagnostyczne i przekazanie
-do wdrożenia. Konfiguracja produkcyjna (systemd, reverse proxy, HTTPS, DNS) należy
-do Milestone 4.
+Ten dokument opisuje codzienną eksploatację wdrożenia produkcyjnego: usługę
+systemd, healthcheck, logi, backup, odtwarzanie i diagnostykę. Konfiguracja
+serwera, pierwsze wdrożenie, GitHub Actions i rollback kodu są opisane w
+[docs/deployment.md](deployment.md).
 
-## Uruchomienie
+Wdrożenie jest przygotowane dla jednego procesu Uvicorn na pętli zwrotnej i
+jednego workera. Nie uruchamiaj wielu workerów: każdy miałby własny kolektor i
+własny cache, co podwoiłoby ruch do dostawców.
 
-Wersja deweloperska:
+## Ścieżki
+
+| Element | Ścieżka |
+| --- | --- |
+| Wydania | `/opt/bielsko-weather/releases/<sha>` |
+| Aktywne wydanie | `/opt/bielsko-weather/current` (symlink) |
+| Baza | `/var/lib/bielsko-weather/weather.sqlite3` |
+| Backup lokalny | `/var/backups/bielsko-weather/` |
+| Konfiguracja runtime | `/etc/bielsko-weather/environment` |
+| Stan wdrożenia | `/var/lib/bielsko-weather/deploy-state` |
+| Stan healthcheck | `/var/lib/bielsko-weather-health/state.json` |
+| Lock wdrożenia | `/var/lib/bielsko-weather/deploy.lock` |
+
+Pliki wydania są tylko do odczytu dla użytkownika usługi. Baza i backupy są
+poza katalogami wydań, więc przełączenie albo rollback kodu ich nie zmienia.
+
+## Usługa
 
 ```bash
-uv sync --locked --group dev
-uv run uvicorn app.main:app --reload
+systemctl status bielsko-weather
+systemctl is-active bielsko-weather
+readlink -f /opt/bielsko-weather/current
+systemctl show -p MainPID --value bielsko-weather
 ```
 
-Wersja produkcyjna instaluje wyłącznie zależności runtime. `uv sync --locked`
-domyślnie dołącza grupę deweloperską, dlatego w produkcji użyj `--no-dev`:
+Uruchomienie, zatrzymanie i restart wymagają roota:
 
 ```bash
-uv sync --locked --no-dev
-BIELSKO_WEATHER_DB_PATH=/var/lib/bielsko-weather/weather.sqlite3 \
-  .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+sudo systemctl restart bielsko-weather
+sudo systemctl stop bielsko-weather
+sudo systemctl start bielsko-weather
 ```
 
-Nie uruchamiaj `uv run` w produkcji: może on wykonać niejawną synchronizację
-środowiska. Uruchamiaj **jeden proces** i **jednego workera**. Cache, kolektory i
-limity dostawców są procesowe; dodatkowe workery miałyby własne kolektory i
-podwoiłyby ruch do dostawców.
+Po zmianie plików w `/etc/systemd/system/`:
 
-- Proces nie wymaga uprawnień roota. Użytkownik usługi musi mieć prawo zapisu do
-  katalogu bazy; katalog jest tworzony przy inicjalizacji, jeśli rodzic jest
-  zapisywalny.
-- Aplikacja nie wymaga zapisu do katalogu źródeł, jeśli ustawiono zewnętrzny
-  `BIELSKO_WEATHER_DB_PATH`.
-- Po starcie kolektory wykonują pierwszą próbę od razu. Przez krótki czas panel
-  może pokazywać uczciwy stan `unavailable` lub dane odtworzone z bazy.
-- Baza i pliki `-wal`/`-shm` są ignorowane przez Git.
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart bielsko-weather
+```
+
+Usługa ma `Restart=on-failure`, ograniczenie `StartLimitBurst=5` w oknie 300 s,
+`TimeoutStartSec=90` i `TimeoutStopSec=30`. Systemd restartuje proces po
+nieoczekiwanym zakończeniu. Nie restartuje aplikacji z powodu awarii dostawcy.
+
+### Aktywne wydanie
+
+```bash
+readlink -f /opt/bielsko-weather/current
+sudo cat /var/lib/bielsko-weather/deploy-state
+```
+
+`deploy-state` zawiera `STATUS`, `ACTIVE`, `PREVIOUS`, `TARGET` i `UPDATED_AT`.
+Jeżeli wdrożenie zostało przerwane w stanie `activating`, porównaj
+`readlink -f current`, `systemctl status` i logi. Nie usuwaj katalogów wydań
+ręcznie; służy do tego rollback i retencja po udanej aktywacji.
+
+Identyfikację procesu można sprawdzić bez dodatkowego endpointu:
+
+```bash
+pid=$(systemctl show -p MainPID --value bielsko-weather)
+readlink -f "/proc/$pid/cwd"
+```
+
+Katalog roboczy procesu powinien wskazywać na aktywne wydanie.
 
 ## Health endpoints
 
 ### `GET /healthz`
 
-- Liveness procesu.
-- Brak żądań do dostawców i kosztownych operacji.
-- Odpowiedź: `{"status":"ok"}`, zawsze `200`, gdy proces obsługuje żądania.
+- Liveness procesu; brak żądań do dostawców i kosztownych operacji.
+- `{"status":"ok"}`, HTTP 200, gdy proces obsługuje żądania.
 
 ### `GET /readyz`
 
-- `200` — aplikacja została zainicjalizowana i wszystkie trzy pętle kolektora
-  działają.
-- `200` ze statusem `degraded` — aplikacja działa, ale storage jest częściowo
+- HTTP 200 i `status: ready` — aplikacja zainicjalizowana, wszystkie pętle
+  kolektora działają, storage i dostawcy są w porządku.
+- HTTP 200 i `status: degraded` — aplikacja działa, ale storage jest częściowo
   niedostępny lub dostawca jest w stanie `unavailable`/`degraded`. To celowe:
-  awaria zewnętrznego API nie powinna powodować restartów.
-- `503` ze statusem `not_ready` — brak inicjalizacji lub zatrzymana/obumarła pętla
-  kolektora.
-- Odpowiedź zawiera wyłącznie minimalne statusy: aplikacja, kolektor, storage i
-  dostawcy. Nie zawiera ścieżek, sekretów, wyjątków ani surowych odpowiedzi.
-
-### Co oznaczają poszczególne sygnały
+  awaria zewnętrznego API nie powinna powodować restartu.
+- HTTP 503 i `status: not_ready` — brak inicjalizacji albo zatrzymana/obumarła
+  pętla kolektora.
+- Odpowiedź zawiera tylko minimalne statusy: aplikację, kolektor, storage i
+  dostawców. Nie zawiera ścieżek, sekretów ani wyjątków.
 
 | Pytanie | Sygnał |
 | --- | --- |
-| Czy proces żyje? | `/healthz`, kod HTTP i `status` |
+| Czy proces żyje? | `/healthz` i kod HTTP |
 | Czy aplikacja jest gotowa do ruchu? | `/readyz`, `checks.application` i `checks.collector` |
-| Czy pętle kolektora działają? | `/readyz`, `checks.collector` (`running`/`stopped`) |
-| Czy provider ostatnio odpowiedział? | `/readyz`, `checks.providers`; publiczne API, pola `last_attempt_at`/`last_success_at`/`retrieved_at`/`fetched_at` |
-| Czy dane są świeże? | publiczne API, `status` i wiek `observed_at`/`calculated_at`, nie sam `providers` |
-| Czy zapis/odczyt bazy działa? | `/readyz`, `checks.storage`; `storage.status` w `/api/weather/history`, `/api/air-quality/history` i `/api/air-quality/current` |
-| Czy prognoza ma pełne pokrycie? | `/api/weather/forecast`, `coverage`; UI, etykieta pokrycia |
+| Czy pętle kolektora działają? | `/readyz`, `checks.collector` |
+| Czy provider ostatnio odpowiedział? | `/readyz`, `checks.providers`; API, pola `last_attempt_at`, `last_success_at`, `retrieved_at`, `fetched_at` |
+| Czy dane są świeże? | API, `status` i wiek `observed_at`/`calculated_at`; nie sam `providers` |
+| Czy zapis/odczyt bazy działa? | `/readyz`, `checks.storage`; `storage.status` w historii i jakości powietrza |
+| Czy prognoza ma pełne pokrycie? | `/api/weather/forecast`, `coverage`; etykieta w UI |
 
-`providers` w `/readyz` opisuje **ostatnią próbę i wynik pobrania**, a nie wiek
-danych. Udane pobranie starego pomiaru nadal może dać `status: stale` w API i
-panelu. Odwrotnie, `providers: degraded` nie oznacza, że panel jest niedostępny —
-starsze dane pozostają widoczne i oznaczone.
+`readyz` opisuje **ostatnią próbę pobrania**, a nie wiek danych. Udane pobranie
+starego pomiaru nadal może dać `status: stale` w API i panelu. `providers:
+degraded` nie oznacza, że panel jest niedostępny — starsze dane pozostają
+widoczne i oznaczone.
 
-### Monitoring dla M4
+Podczas aktywacji skrypt wymaga, aby `/readyz` miało HTTP 200 oraz
+`checks.storage.weather == ok` i `checks.storage.air_quality == ok`. Samo HTTP
+200 nie wystarcza, bo storage może być niedostępny przy statusie `degraded`.
+Nie wymaga natomiast świeżych danych od dostawców.
 
-Zalecane, lekkie sygnały:
+## Automatyczny healthcheck
 
-1. Liveness: `GET /healthz` co minutę.
-2. Readiness: `GET /readyz`; alarm na `503` lub dowolny wpis
-   `checks.collector[...] != running`. `degraded` traktuj jako ostrzeżenie, nie
-   jako powód restartu.
-3. Postęp i świeżość danych przez publiczne, lokalne API:
-   - `GET /api/weather/current` — `observed_at`, `fetched_at`, `status`;
-   - `GET /api/weather/forecast` — `retrieved_at`, `stale_after`, `status`,
-     `coverage.complete`/`coverage.partial`;
-   - `GET /api/air-quality/current` — `last_attempt_at`, `last_success_at`,
-     `storage.status`, a dla każdego kanału `observed_at`, `last_attempt_at`,
-     `last_success_at` i `status`;
-   - `GET /api/air-quality/history?pollutant=pm10` — `storage.status` i
-     `coverage.status`.
-4. Alarmy progowe ustalaj na podstawie wieku danych i statusu, nie na podstawie
-   samego kodu `/readyz`.
-
-Wszystkie powyższe wywołania są lokalne: nie wykonują żądań do IMGW, Open-Meteo
-ani GIOŚ i nie czekają na trwające odświeżanie.
-
-### Logowanie
-
-Logi są przeznaczone dla systemd/journald lub prostego pliku:
-
-- start i zatrzymanie aplikacji oraz kolektorów;
-- wynik odświeżenia dostawcy, bez logowania każdego pomiaru;
-- przejście storage w stan niedostępny i powrót;
-- błędy walidacji odpowiedzi z licznikiem odrzuconych rekordów;
-- HTTP 429 z informacją o `Retry-After`;
-- nieoczekiwane zakończenie pętli dostawcy.
-
-Zdrowy cykl odświeżenia nie emituje osobnego logu postępu. **Brak nowych logów
-podczas poprawnej pracy nie jest dowodem zablokowania aplikacji.** Postęp sprawdzaj
-przez `/readyz` i znaczniki czasu w API. Podczas dłuższej awarii powtarzające się
-błędy storage są logowane bez pełnego tracebacku po pierwszym wystąpieniu, aby
-uniknąć zalewu logów.
-
-Kolektor nie restartuje automatycznie zakończonej pętli. Nieoczekiwane zakończenie
-jest logowane, `checks.collector` pokazuje `stopped`, a `/readyz` zwraca `503`.
-Obsługą takiego stanu jest restart procesu przez nadzorcę (M4), nie wewnętrzna
-pętla samonaprawiania.
-
-## SQLite: współdzielenie, wzrost, backup i odtwarzanie
-
-Baza zawiera:
-
-- `observations` — pomiary IMGW, około 24 wiersze/dobę (ok. 9 tys./rok);
-- `air_quality_observations` — 8 kanałów GIOŚ, około 192 wiersze/dobę
-  (ok. 70 tys./rok).
-
-Pogoda i jakość powietrza korzystają z tej samej bazy w normalnej konfiguracji.
-Każdy zapis i odczyt używa krótkiego połączenia SQLite, WAL, `busy_timeout = 5 s`
-i `synchronous = NORMAL`. Współbieżne zapisy pogody i GIOŚ oraz odczyty historii są
-pokryte testami na prawdziwym pliku SQLite. Schema jest addytywna i idempotentna;
-aplikacja nie usuwa ani nie migruje destrukcyjnie istniejącej bazy.
-
-Rząd wielkości: kilkanaście megabajtów rocznie wraz z indeksami, bez automatycznej
-retencji. Aplikacja nie usuwa danych.
-
-### GIOŚ: korekty i unieważnienia przy awarii zapisu
-
-- Numeryczna poprawka z nowszym czasem pobrania zastępuje wartość i zdejmuje
-  unieważnienie.
-- Starsze pobranie nie nadpisuje nowszego.
-- Jawny `null` dla godziny starszej niż dwie godziny oznacza unieważnienie
-  istniejącego wpisu; `null` dla bieżącej godziny jest ignorowany.
-- Jeśli zapis unieważnienia się nie powiedzie, unieważnienie nadal obowiązuje w
-  pamięci i w odpowiedziach historii do końca życia procesu. Jest ponawiane przy
-  kolejnym udanym cyklu pobrania GIOŚ. Zbiór oczekujących wpisów jest ograniczony
-  do okna około trzech dni, odpowiadającego serii GIOŚ; starsze wpisy są odrzucane.
-- Po restarcie procesu unieważnienie, którego nie udało się zapisać, nie jest
-  trwałe. Stary wpis może wrócić z bazy do najbliższego udanego odświeżenia GIOŚ;
-  jest to świadoma granica mechanizmu bez dziennika transakcji. Nie traktuj
-  pamięci procesu jako trwałego gwaranta unieważnień.
-- Historia filtruje unieważnienia oczekujące na zapis już w trakcie cyklu, więc
-  w czasie awarii bazy nie pokazuje wartości, o których wiadomo, że są
-  nieaktualne. Publikacja pomiarów i indeksów pozostaje atomowa i czeka na
-  zakończenie cyklu.
-
-### Backup
-
-Nie kopiuj wyłącznie aktywnego pliku `.sqlite3`, ignorując `-wal` i `-shm`.
-Preferuj mechanizm SQLite:
+Timer `bielsko-weather-healthcheck.timer` uruchamia lokalny test co około 5 minut
+(po starcie systemu po 3 minutach). Test sprawdza wyłącznie backend na
+`http://127.0.0.1:<port>`, nigdy publiczny Nginx.
 
 ```bash
-sqlite3 /var/lib/bielsko-weather/weather.sqlite3 \
-  ".backup '/var/backups/bielsko-weather-$(date +%F).sqlite3'"
+systemctl list-timers bielsko-weather-healthcheck.timer
+systemctl status bielsko-weather-healthcheck.service
+sudo cat /var/lib/bielsko-weather-health/state.json
+sudo journalctl -u bielsko-weather-healthcheck.service -n 50 --no-pager
 ```
 
-lub, dla spójnej kopii niezależnej od WAL:
+Zasady:
+
+- 120 sekund okresu startowego po uruchomieniu usługi jest ignorowane.
+- Dopiero 3 kolejne nieudane testy (503, brak połączenia, zatrzymany kolektor)
+  powodują restart.
+- Restart jest ograniczony do 3 w ciągu 24 godzin i nie częściej niż co 15 minut.
+- Przed restartem wywoływane jest `systemctl reset-failed`, aby limit startów
+  systemd nie zablokował celowego restartu.
+- Po wyczerpaniu budżetu usługa healthcheck kończy się kodem 1 i zostawia w
+  journalu komunikat o potrzebie interwencji operatora. Nie ma pętli restartów.
+- 200 `degraded` z powodu awarii dostawcy, starych danych lub niedostępnego
+  storage **nie** powoduje restartu.
+- Healthcheck nie uruchamia zatrzymanej usługi; od tego jest systemd i operator.
+- Podczas wdrożenia, rollbacku lub odtwarzania lock
+  `/var/lib/bielsko-weather/deploy.lock` jest zajęty i healthcheck pomija restart.
+
+Planowana konserwacja, która nie korzysta z locka:
 
 ```bash
-sqlite3 /var/lib/bielsko-weather/weather.sqlite3 \
-  "VACUUM INTO '/var/backups/bielsko-weather-$(date +%F).sqlite3'"
+sudo touch /etc/bielsko-weather/maintenance
+# ... prace ...
+sudo rm -f /etc/bielsko-weather/maintenance
 ```
 
-Backup wykonuj jako użytkownik mający prawo odczytu bazy i katalogu docelowego.
-Sprawdź kopię przez `PRAGMA integrity_check`.
+Nie zostawiaj markera na stałe. Usuń go po zakończeniu prac.
+
+## Logi
+
+```bash
+systemctl status bielsko-weather
+journalctl -u bielsko-weather -n 100 --no-pager
+journalctl -u bielsko-weather --since today
+journalctl -u bielsko-weather -f
+```
+
+Dodatkowe jednostki:
+
+```bash
+journalctl -u bielsko-weather-backup.service --since today
+journalctl -u bielsko-weather-healthcheck.service --since today
+sudo tail -n 100 /var/log/nginx/bielsko-weather-error.log
+```
+
+- Logi trafiają do journald. Aplikacja nie loguje pełnych odpowiedzi dostawców
+  ani sekretów.
+- Nginx nie prowadzi access logu dla tej witryny: adres proxy Mikrusa jest
+  współdzielony i nie identyfikuje użytkownika. Error log jest prowadzony przez
+  Nginx i objęty standardową rotacją pakietu.
+- Uvicorn ma wyłączony access log (`--no-access-log`).
+- Zdrowy cykl odświeżenia nie emituje logu postępu. Brak nowych logów nie jest
+  dowodem awarii; sprawdzaj `/readyz` i znaczniki czasu w API.
+- Nie zmieniaj globalnych ustawień journald na współdzielonym VPS bez zgody
+  operatora. Zużycie sprawdzisz przez `journalctl --disk-usage` i `du -sh
+  /var/log/journal` (jeśli istnieje).
+
+## Backup
+
+Baza używa WAL. Nigdy nie kopiuj wyłącznie aktywnego pliku `.sqlite3` bez
+uwzględnienia `-wal`/`-shm`. Mechanizm używa `sqlite3.Connection.backup()`,
+sprawdza `PRAGMA integrity_check` i publikuje kopię atomowo.
+
+### Harmonogram
+
+- Codziennie o 03:15 czasu lokalnego serwera, z losowym opóźnieniem do 15 minut.
+  Timer jest `Persistent=true`, więc po restarcie serwera wykona zaległy backup.
+  Sprawdź strefę czasową przez `timedatectl`; jeśli serwer działa w UTC, timer
+  również używa UTC.
+- Przed każdym wdrożeniem lub rollbackiem, jeśli baza istnieje, tworzony jest
+  backup `predeploy`.
+- Ręcznie:
+
+```bash
+sudo -u bielsko-weather /usr/bin/python3 \
+  /usr/local/lib/bielsko-weather/database.py backup \
+  --database /var/lib/bielsko-weather/weather.sqlite3 \
+  --destination-dir /var/backups/bielsko-weather \
+  --kind manual
+```
+
+### Retencja
+
+- 7 najnowszych `daily`,
+- 3 najnowsze `predeploy`,
+- 5 najnowszych `manual`,
+- zawsze najnowszy poprawny backup i cel symlinku `latest.sqlite3`.
+
+Retencja usuwa wyłącznie pliki pasujące do wzorca
+`weather-YYYYmmddTHHMMSSZ-<kind>[-N].sqlite3` w katalogu backupu. Nie usuwa
+katalogów, bazy ani plików poza tym katalogiem. Nie usuwaj ręcznie
+`latest.sqlite3` ani najnowszej kopii.
+
+### Weryfikacja
+
+```bash
+sudo ls -lh /var/backups/bielsko-weather/
+sudo /usr/bin/python3 /usr/local/lib/bielsko-weather/database.py verify \
+  --database /var/backups/bielsko-weather/latest.sqlite3
+```
+
+Polecenie wypisuje rozmiar, tabele i liczbę wierszy oraz kończy się błędem,
+jeśli `integrity_check` nie zwróci `ok` albo brakuje tabel aplikacji. Samo
+istnienie pliku nie oznacza poprawnego backupu.
 
 ### Odtwarzanie
 
-1. Zatrzymaj usługę.
-2. Zachowaj bieżący plik bazy i pliki `-wal`/`-shm` na wypadek rollbacku.
-3. Podmień bazę na kopię.
-4. Usuń osierocone `-wal`/`-shm` należące do starej bazy (jeśli istnieją).
-5. Uruchom usługę i sprawdź `/readyz`, historię oraz logi.
+Odtwarzanie jest świadomą operacją operatora, nigdy automatycznym skutkiem
+rollbacku kodu. Użyj pliku z katalogu backupu:
 
-Rollback aplikacji: poprzednia wersja korzysta z tych samych tabel IMGW; tabela
-jakości powietrza jest addytywna. Przed rollbackiem wykonaj backup.
+```bash
+sudo /usr/local/sbin/bielsko-weather-restore \
+  /var/backups/bielsko-weather/weather-20261209T031500Z-daily.sqlite3
+```
 
-## Zasoby i wyniki pomiarów
+Skrypt:
 
-Pomiar lokalny na deterministycznych danych demonstracyjnych (jeden proces,
-6 równoległych klientów, 30 serii na endpoint):
+1. weryfikuje backup i tabele,
+2. zakłada lock wdrożenia,
+3. zatrzymuje usługę,
+4. przenosi bieżącą bazę i `-wal`/`-shm` do
+   `/var/lib/bielsko-weather/recovery/<czas>-pre-restore/`,
+5. instaluje backup atomowo z właścicielem `bielsko-weather`,
+6. uruchamia usługę i czeka na `/healthz` oraz `/readyz` ze sprawnym storage,
+7. uruchamia lokalny smoke test.
 
-| Endpoint | p50 | p95 | Rozmiar odpowiedzi |
-| --- | ---: | ---: | ---: |
-| `/` | 76 ms | 86 ms | ok. 71 kB |
-| `/api/weather/current` | 11 ms | 13 ms | 648 B |
-| `/api/weather/history` | 29 ms | 34 ms | ok. 8,5 kB |
-| `/api/weather/forecast` | 12 ms | 13 ms | ok. 6,1 kB |
-| `/api/air-quality/current` | 12 ms | 13 ms | ok. 7,3 kB |
-| `/api/air-quality/history` | 49 ms | 55 ms | ok. 8,4 kB |
+Kwarantanna nie jest usuwana automatycznie. Jeśli odtwarzanie się nie powiedzie,
+usługa pozostaje zatrzymana lub uruchomiona do diagnozy, a poprzednia baza jest
+zachowana w kwarantannie. Nie uruchamiaj aplikacji z pustą bazą, jeśli wcześniej
+istniała — najpierw wyjaśnij, gdzie jest baza i backup.
 
-- Pomiar obejmuje lokalny serwer HTTP, bez kompresji, HTTPS i zimnego startu.
-- Wartości to mediana trzech przebiegów. Baseline przed refaktoryzacją dał odpowiednio 78/11/30/12/12/50 ms i RSS około 69 MB; nie zaobserwowano istotnego regresu.
-- Środowisko: Linux, 4 vCPU, Python 3.12.14, Uvicorn. RSS procesu w tym wariancie: około 71 MB; wynik obejmuje interpreter, framework i klienta pomiarowego, więc nie jest bezpośrednio porównywalny z samym `ps` usługi produkcyjnej.
-- p50/p95 wahają się między przebiegami o około ±20%; traktuj tabelę jako porównanie baseline'u i finalnego stanu, nie jako SLA.
-- Baza demonstracyjna: 48 wierszy pogody i 576 wierszy jakości powietrza.
-- Celem jest porównanie baseline'u i finalnego stanu, nie deklaracja SLA.
+### Rollback kodu a baza
+
+Rollback kodu nie przywraca starszej bazy. Schema jest addytywna i idempotentna,
+więc poprzednie wydanie korzysta z tej samej bazy i nie traci obserwacji
+zebranych po wdrożeniu. Odtworzenie bazy cofa także dane — rób je tylko przy
+potwierdzonym uszkodzeniu lub Disaster Recovery. Przed rollbackiem skrypt
+tworzy backup `predeploy`, jeśli baza istnieje.
+
+### Off-site: Mikrus Strych
+
+Strych to opcjonalny współdzielony serwer backupowy z limitem około 200 MB na
+użytkownika. Nie jest włączony przez bootstrap i nie jest wymagany do działania
+aplikacji. Lokalny backup nie chroni przed utratą całego VPS.
+
+1. Aktywuj Strych w panelu Mikrusa (sekcja Backup) i pobierz/umieść klucz
+   wskazany przez Mikrusa, np. `/backup_key` (tylko root, `0600`).
+2. Zweryfikuj host key `strych.mikr.us` poza pasmem i dodaj wpis do
+   `/root/.ssh/known_hosts`. Nie używaj `StrictHostKeyChecking=no`.
+3. Utwórz katalog zdalny raz, po weryfikacji hosta:
+
+```bash
+sudo ssh -i /backup_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+  '<strych-user>@strych.mikr.us' 'mkdir -p bielsko-weather'
+```
+
+4. Zweryfikuj lokalny backup i skopiuj tylko najnowszą, poprawną kopię:
+
+```bash
+latest=$(sudo readlink -f /var/backups/bielsko-weather/latest.sqlite3)
+sudo /usr/bin/python3 /usr/local/lib/bielsko-weather/database.py verify --database "$latest"
+sudo rsync -a --delete --chmod=F600 \
+  -e 'ssh -i /backup_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes' \
+  "$latest" '<strych-user>@strych.mikr.us:bielsko-weather/'
+```
+
+`--delete` utrzymuje jedną najnowszą kopię zdalną i chroni limit 200 MB. To
+znaczy, że Strych nie przechowuje historii wersji; historię dzienną i
+przedwdrożeniową trzyma lokalny katalog backupów. RPO dla utraty VPS wynosi do
+24 godzin (plus backup przedwdrożeniowy), o ile transfer Strych zakończył się
+sukcesem. Sprawdzaj wynik transferu; błąd nie może być ignorowany.
+
+Nie umieszczaj klucza Strych ani danych logowania w repozytorium. Aplikacja i
+użytkownik `bielsko-weather` nie mają dostępu do `/backup_key`.
+
+## Zasoby
+
+Typowe zużycie na Mikrusie 2.1 (1 GB RAM, 10 GB dysku) należy mierzyć na
+serwerze, a nie zgadywać:
+
+```bash
+systemctl status bielsko-weather
+ps -o pid,rss,pcpu,etime,cmd -p "$(systemctl show -p MainPID --value bielsko-weather)"
+free -m
+df -h / /opt /var
+du -sh /opt/bielsko-weather/releases /var/lib/bielsko-weather \
+  /var/backups/bielsko-weather /var/cache/bielsko-weather
+journalctl --disk-usage 2>/dev/null || true
+```
+
+- Oczekiwany RSS samej aplikacji to rząd kilkudziesięciu MB; pomiary lokalne w
+  README są punktem odniesienia, nie SLA.
+- Nginx i trzy pętle kolektora są lekkie; nie ma tu bazy PostgreSQL, Redis ani
+  kontenerów.
+- Retencja wydań utrzymuje aktywne wydanie, poprzednie i dwa dodatkowe. Nie
+  usuwaj aktywnego wydania ani celu rollbacku.
+- Cache `uv` znajduje się w `/var/cache/bielsko-weather/uv` i jest przycinany po
+  każdym przygotowaniu wydania (`uv cache prune`). Nie rośnie bez ograniczeń.
+- Nie ustawiaj arbitralnego `MemoryMax`, jeśli pomiary nie wykażą problemu.
+  Nagłe zabicie procesu przy chwilowym szczycie jest gorsze niż krótki wzrost
+  zużycia.
+- Jeśli brakuje miejsca, najpierw sprawdź backupy, stare wydania, cache i logi.
+  Nie usuwaj bazy ani najnowszego backupu.
+
+## Diagnostyka
+
+| Objaw | Co sprawdzić |
+| --- | --- |
+| Usługa nie startuje | `systemctl status`, `journalctl -u bielsko-weather`, `readlink -f current`, uprawnienia `/var/lib/bielsko-weather` |
+| `/readyz` 503 | `checks.collector` i `checks.application`; zatrzymana pętla wymaga restartu procesu. Sprawdź, czy nie trwa wdrożenie (lock) |
+| `/readyz` 200 degraded | To nie jest awaria procesu. Sprawdź `checks.storage` i `checks.providers`, świeżość danych w API. Nie restartuj rutynowo |
+| Panel publiczny nie działa, lokalnie działa | `systemctl status nginx`, `nginx -t`, error log Nginx, konfiguracja subdomeny i portu IPv6 w panelu Mikrusa |
+| Brak nowych danych, proces żyje | `/readyz`, `last_attempt_at`/`last_success_at` w API, logi dostawcy. Awaria providera nie wymaga restartu |
+| Backup się nie tworzy | `journalctl -u bielsko-weather-backup`, obecność i uprawnienia bazy, miejsce na dysku, `database.py verify` |
+| Odtwarzanie nie powiodło się | Kwarantanna w `/var/lib/bielsko-weather/recovery`, logi usługi, poprawność backupu. Nie usuwaj kwarantanny |
+| Podejrzenie braku bazy | Nie uruchamiaj pustej bazy. Sprawdź `BIELSKO_WEATHER_DB_PATH`, kwarantannę i backupy; użyj procedury odtwarzania |
+| Wdrożenie przerwane | `readlink -f current`, `deploy-state`, `systemctl status`, logi aktywacji. Użyj rollbacku lub ponów aktywację tego samego SHA |
+
+Szybka kontrola lokalna:
+
+```bash
+curl -fsS http://127.0.0.1:18080/healthz
+curl -fsS http://127.0.0.1:18080/readyz
+python3 /usr/local/lib/bielsko-weather/smoke_test.py \
+  --base-url http://127.0.0.1:18080 --mode local
+```
+
+Publiczny smoke test uruchamiaj z zaufanego klienta, po potwierdzeniu HTTPS:
+
+```bash
+python3 deploy/scripts/smoke_test.py \
+  --base-url 'https://<potwierdzony-host>' --mode public
+```
 
 ## Bezpieczeństwo operacyjne
 
-- Brak publicznych endpointów zapisu.
-- Wszystkie adresy wychodzące są stałe; przekierowania nie są śledzone.
-- Odpowiedzi dostawców mają limity rozmiaru i czasu, także dla strumieni bez
-  `Content-Length`; limit dotyczy treści po dekompresji.
-- Nagłówki: restrykcyjny CSP, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`,
-  `Permissions-Policy`.
-- Nie ma HSTS ani założeń o reverse proxy — to elementy M4.
-- `pip-audit` nie wykazał znanych podatności w dniu 9 grudnia 2026; zależności
-  pozostają zablokowane przez `uv.lock`.
-
-## Poza zakresem M3 (M4)
-
-- systemd i konto usługi;
-- reverse proxy, HTTPS, HSTS, DNS;
-- CD i automatyzacja wdrożeń;
-- zewnętrzny monitoring/alerting;
-- automatyczne backupy i retencja;
-- zmiany na serwerze Mikrus 2.1.
+- Aplikacja jest publiczna, anonimowa i tylko do odczytu. Nie ma kont, zapisu,
+  uploadu ani endpointów administracyjnych.
+- Uvicorn słucha wyłącznie na pętli zwrotnej. Publiczny ruch wchodzi przez Nginx
+  na porcie IPv6 przydzielonym przez Mikrusa.
+- Nginx nie ufa nagłówkom `X-Forwarded-*` i czyści je przed przekazaniem do
+  aplikacji. Nie ma `set_real_ip_from` dla niezweryfikowanych adresów.
+- HSTS jest zarządzany na granicy TLS Mikrusa. Nie dodawaj `includeSubDomains`
+  ani `preload` dla domeny, której operator nie kontroluje.
+- Bezpośredni dostęp do portu IPv6 Nginx jest możliwy, jeśli zna się adres
+  serwera; prowadzi wyłącznie do tego samego publicznego, read-only panelu.
+  Uvicorn pozostaje niewystawiony. Opcjonalne ograniczenie do adresów proxy
+  wolno dodać tylko po zaobserwowaniu rzeczywistych adresów w logach.
+- Nie loguj sekretów, kluczy SSH, zawartości środowiska ani pełnych odpowiedzi
+  dostawców.
+- Użytkownik `bielsko-weather` nie ma sudo i nie może modyfikować jednostek
+  systemd, konfiguracji Nginx, skryptów w `/usr/local` ani pliku środowiska.
+  Użytkownik `bielsko-deploy` ma tylko przygotowanie wydania i wąskie sudo do
+  aktywacji/rollbacku/odtwarzania.

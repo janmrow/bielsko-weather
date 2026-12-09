@@ -2,6 +2,18 @@
 
 Darmowy, polskojęzyczny, lokalny panel pogodowy i środowiskowy dla Bielska-Białej. Łączy rzeczywiste pomiary IMGW-PIB, pomiary jakości powietrza GIOŚ, historię w SQLite oraz modelową prognozę Open-Meteo. Obserwacje i prognozy są zawsze rozdzielone i opisane źródłem, jednostką i czasem.
 
+## Status produkcyjny
+
+Repozytorium zawiera gotową konfigurację wdrożenia produkcyjnego na Mikrusie 2.1:
+usługę systemd, Nginx, wydania oparte na dokładnym SHA, backup SQLite, monitoring
+lokalny i GitHub Actions CD. **Aktywnacja na rzeczywistym serwerze nie została
+jeszcze wykonana** — wymaga dostępu operatorskiego, wybrania subdomeny i
+konfiguracji środowiska GitHub. Publiczny adres nie jest jeszcze potwierdzony.
+
+Instrukcja aktywacji, wdrożeń, rollbacku i odtwarzania:
+[docs/deployment.md](docs/deployment.md). Codzienna eksploatacja:
+[docs/operations.md](docs/operations.md).
+
 ## Co działa
 
 - Aktualne pomiary IMGW ze stacji synoptycznej 12600: temperatura, wilgotność, wiatr, ciśnienie i suma opadu.
@@ -13,7 +25,7 @@ Darmowy, polskojęzyczny, lokalny panel pogodowy i środowiskowy dla Bielska-Bia
 - Prognoza godzinowa na najbliższe 24 godziny oraz pięć lokalnych dni kalendarzowych, z ikonami nocnymi opartymi na wschodzie i zachodzie słońca.
 - Automatyczne zbieranie danych niezależnie od ruchu na stronie: IMGW co około 10 minut, Open-Meteo i GIOŚ co około 30 minut.
 - Odporność na częściowe awarie: brak jednego dostawcy, stacji, czujnika lub indeksu nie usuwa pozostałych danych.
-- Lekkie endpointy `/healthz` i `/readyz` dla przyszłego monitoringu.
+- Lekkie endpointy `/healthz` i `/readyz` dla monitoringu.
 - Responsywny, dostępny interfejs w trybie jasnym i ciemnym. Bez kont, reklam, analityki, śledzenia i JavaScriptu.
 
 ## Wymagania i uruchomienie
@@ -33,10 +45,13 @@ plik wykonywalny, bez niejawnej synchronizacji `uv`:
 
 ```bash
 uv sync --locked --no-dev
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 18080 --workers 1
 ```
 
-Szczegóły, backup i monitoring: [docs/operations.md](docs/operations.md).
+Wydania produkcyjne są przygotowywane w osobnych katalogach i aktywowane przez
+`/opt/bielsko-weather/current`; nie uruchamiaj `uv run` w usłudze produkcyjnej.
+Konfiguracja, pierwsze wdrożenie i rollback: [docs/deployment.md](docs/deployment.md).
+Backup, monitoring i diagnostyka: [docs/operations.md](docs/operations.md).
 
 Baza domyślnie powstaje w `data/bielsko-weather.sqlite3`. Ścieżkę można zmienić przez `BIELSKO_WEATHER_DB_PATH`:
 
@@ -115,9 +130,10 @@ uv sync --locked --group dev
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest
+shellcheck -x deploy/scripts/*.sh
 ```
 
-Testy są deterministyczne: używają tymczasowych baz, wstrzykiwanych zegarów, kontrolowanych zadań asynchronicznych, atrap HTTP i zapisanych odpowiedzi dostawców. Nie usypiają i nie łączą się z publicznymi API. CI w GitHub Actions uruchamia te same polecenia na Pythonie 3.12.
+Testy są deterministyczne: używają tymczasowych baz, wstrzykiwanych zegarów, kontrolowanych zadań asynchronicznych, atrap HTTP i zapisanych odpowiedzi dostawców. Nie usypiają i nie łączą się z publicznymi API. Testy infrastruktury używają prawdziwych tymczasowych katalogów i SQLite; `nginx -t` oraz `systemd-analyze verify` są uruchamiane, gdy narzędzia są dostępne. CI w GitHub Actions uruchamia te same polecenia na Pythonie 3.12.
 
 Opcjonalny audyt zależności:
 
@@ -159,4 +175,7 @@ Po uruchomieniu aplikacji:
 - Indeks GIOŚ nie jest trwały między restartami.
 - Unieważnienie GIOŚ, którego nie udało się zapisać przed restartem, nie jest trwałe; szczegóły w sekcji o zbieraniu i w [docs/operations.md](docs/operations.md).
 - Panel jest publiczny i nie ma uwierzytelniania; jest przeznaczony do odczytu.
-- Wdrożenie produkcyjne, systemd, HTTPS, reverse proxy, DNS, CD i monitoring zewnętrzny należą do Milestone 4.
+- Aktywnacja produkcyjna (serwer Mikrus, subdomena, sekrety GitHub) jest opisana w
+  [docs/deployment.md](docs/deployment.md) i nie została jeszcze wykonana.
+- Zewnętrzny monitoring uptime jest opcjonalny; aplikacja działa bez niego. Lokalny
+  healthcheck i systemd obsługują podstawowe awarie procesu.
