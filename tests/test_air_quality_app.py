@@ -370,6 +370,9 @@ def test_current_history_and_readyz_share_the_same_storage_health(
 
     async def scenario() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
         async with _lifespan(app):
+            # This test isolates storage-health propagation; the background
+            # collector could otherwise refresh and reset the injected state.
+            await app.state.collector.stop()
             await air.refresh()
             current_before = (await get(app, "/api/air-quality/current")).json()
             current_measurements = [
