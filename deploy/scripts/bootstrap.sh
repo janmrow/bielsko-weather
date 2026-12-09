@@ -170,12 +170,13 @@ log "ensuring Python 3.12 is available for $DEPLOY_USER under $APP_ROOT/python"
 if ! runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
     UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
     UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
-    timeout 60 "$UV_BIN" python find --managed-python 3.12 >/dev/null 2>&1; then
+    timeout 60 "$UV_BIN" --directory / python find --no-project --managed-python 3.12 \
+    >/dev/null 2>&1; then
     chown -Rh "$DEPLOY_USER":"$DEPLOY_GROUP" "$APP_ROOT/python"
     runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
         UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
         UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
-        timeout 600 "$UV_BIN" python install 3.12
+        timeout 600 "$UV_BIN" --directory / python install 3.12
 fi
 chown -Rh root:root "$APP_ROOT/python"
 chmod -R go-w "$APP_ROOT/python"
