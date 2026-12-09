@@ -152,6 +152,28 @@ sudo rm -f /etc/bielsko-weather/maintenance
 
 Nie zostawiaj markera na stałe. Usuń go po zakończeniu prac.
 
+## Monitoring zewnętrzny (opcjonalny)
+
+Zewnętrzny monitoring uptime nie jest wymagany do działania aplikacji i nie
+zastępuje lokalnego healthchecku. Można użyć darmowego planu istniejącej usługi
+uptime, jeśli operator ją akceptuje; nie zakładaj płatnego monitoringu ani
+konta bez zgody.
+
+Po potwierdzeniu publicznego adresu:
+
+- monitoruj `https://<potwierdzony-host>/healthz` co 5 minut,
+- alarmuj przy timeoucie, błędzie DNS/TLS lub kodzie innym niż 200,
+- opcjonalnie monitoruj `/readyz` i alarmuj na 503; `200 degraded` traktuj jako
+  ostrzeżenie o danych/dostawcach, nie jako niedostępność panelu,
+- powiadomienia ustaw według polityki operatora (e-mail, push),
+- świeżość danych sprawdzaj osobno przez API (`status`, wiek `observed_at`,
+  `last_success_at`, `coverage`), ponieważ `/healthz` i `/readyz` opisują stan
+  procesu, a nie wiek pomiarów.
+
+Monitor zewnętrzny może zgłosić awarię proxy, DNS lub TLS, nawet gdy aplikacja
+lokalnie działa. Najpierw sprawdź lokalny healthcheck i Nginx, potem publiczną
+ścieżkę. Nie restartuj aplikacji wyłącznie z powodu alarmu zewnętrznego.
+
 ## Logi
 
 ```bash
