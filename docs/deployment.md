@@ -422,7 +422,8 @@ musi mieć do nich bezpieczny dostęp.
   opublikowanej stałej puli adresów), ale prowadzi tylko do tego samego
   publicznego panelu; Uvicorn pozostaje na pętli zwrotnej. Opcjonalny allowlist
   dodawaj dopiero po weryfikacji rzeczywistych adresów proxy w logach.
-- HSTS jest na granicy TLS Mikrusa. Nie dodawaj `includeSubDomains`/`preload`.
+- HSTS nie jest ustawiany przez tę konfigurację. Jeśli Mikrus ustawia go na
+  granicy TLS, nie dodawaj `includeSubDomains`/`preload`.
 - Sekrety GitHub są tylko w environment `production`; PR-y i gałęzie funkcjonalne
   nie mają do nich dostępu. Akcje są przypięte do pełnych SHA.
 

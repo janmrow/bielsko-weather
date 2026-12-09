@@ -405,8 +405,9 @@ python3 deploy/scripts/smoke_test.py \
   na porcie IPv6 przydzielonym przez Mikrusa.
 - Nginx nie ufa nagłówkom `X-Forwarded-*` i czyści je przed przekazaniem do
   aplikacji. Nie ma `set_real_ip_from` dla niezweryfikowanych adresów.
-- HSTS jest zarządzany na granicy TLS Mikrusa. Nie dodawaj `includeSubDomains`
-  ani `preload` dla domeny, której operator nie kontroluje.
+- HSTS nie jest ustawiany przez aplikację ani Nginx. Jeśli Mikrus ustawia go na
+  granicy TLS, nie dodawaj `includeSubDomains` ani `preload` dla domeny, której
+  operator nie kontroluje.
 - Bezpośredni dostęp do portu IPv6 Nginx jest możliwy, jeśli zna się adres
   serwera; prowadzi wyłącznie do tego samego publicznego, read-only panelu.
   Uvicorn pozostaje niewystawiony. Opcjonalne ograniczenie do adresów proxy

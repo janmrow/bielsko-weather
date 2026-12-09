@@ -5,8 +5,8 @@
 # used instead, add `listen 0.0.0.0:__PUBLIC_PORT__;` to both server blocks.
 #
 # This file intentionally does not set security headers: the application sets
-# CSP, nosniff, frame and referrer policies. HSTS is managed at the TLS
-# termination boundary, not here.
+# CSP, nosniff, frame and referrer policies. HSTS is not set here; evaluate it
+# at the actual TLS termination boundary.
 
 server {
     listen [::]:__PUBLIC_PORT__ default_server;
