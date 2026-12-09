@@ -3,12 +3,22 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import math
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import httpx
 import pytest
 
-from app.http import UpstreamError, UpstreamResponseTooLarge, fetch_json
+from app.http import (
+    MAX_RETRY_AFTER_SECONDS,
+    UpstreamError,
+    UpstreamResponseTooLarge,
+    _parse_retry_after,
+    fetch_json,
+)
+from app.refresh import RefreshSchedule
 
 URL = "https://example.invalid/data"
 
@@ -117,6 +127,92 @@ def test_http_429_exposes_retry_after() -> None:
 
     assert captured.value.status_code == 429
     assert captured.value.retry_after_seconds == 120.0
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("0", 0.0),
+        ("120", 120.0),
+        (" 120 ", 120.0),
+        ("3600", 3600.0),
+        ("999999", MAX_RETRY_AFTER_SECONDS),
+        ("9" * 100, MAX_RETRY_AFTER_SECONDS),
+    ],
+)
+def test_retry_after_delay_seconds_is_bounded(header: str, expected: float) -> None:
+    assert _parse_retry_after(header, datetime(2026, 12, 8, 19, 30, tzinfo=UTC)) == expected
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        None,
+        "",
+        "   ",
+        "-1",
+        "-0.5",
+        "1.5",
+        "NaN",
+        "nan",
+        "inf",
+        "-inf",
+        "1e400",
+        "0x10",
+        "not a date",
+    ],
+)
+def test_invalid_retry_after_values_are_ignored(header: str | None) -> None:
+    assert _parse_retry_after(header, datetime(2026, 12, 8, 19, 30, tzinfo=UTC)) is None
+
+
+def test_retry_after_http_date_is_relative_and_bounded() -> None:
+    now = datetime(2026, 12, 8, 19, 30, tzinfo=UTC)
+    future = format_datetime(now + timedelta(seconds=90), usegmt=True)
+    past = format_datetime(now - timedelta(hours=1), usegmt=True)
+
+    assert _parse_retry_after(future, now) == pytest.approx(90.0)
+    assert _parse_retry_after(past, now) == 0.0
+
+
+def test_refresh_interval_must_be_positive() -> None:
+    with pytest.raises(ValueError):
+        RefreshSchedule(timedelta(0))
+    with pytest.raises(ValueError):
+        RefreshSchedule(timedelta(seconds=-1))
+
+
+def test_non_finite_retry_after_cannot_corrupt_the_refresh_deadline() -> None:
+    clock_value = [100.0]
+    schedule = RefreshSchedule(timedelta(minutes=10), monotonic=lambda: clock_value[0])
+
+    schedule.defer(float("nan"))
+    assert math.isfinite(schedule.seconds_until_due())
+    assert schedule.due() is True
+
+    schedule.defer(float("inf"))
+    schedule.defer(float("-inf"))
+    assert math.isfinite(schedule.seconds_until_due())
+    assert schedule.due() is True
+
+    schedule.note_attempt()
+    schedule.defer(float("nan"))
+    assert schedule.seconds_until_due() == pytest.approx(600.0)
+
+    schedule.defer(999_999.0)
+    assert schedule.seconds_until_due() == pytest.approx(MAX_RETRY_AFTER_SECONDS)
+
+    clock_value[0] += MAX_RETRY_AFTER_SECONDS
+    assert schedule.due() is True
+
+
+def test_a_past_retry_after_date_does_not_shorten_the_normal_interval() -> None:
+    clock_value = [0.0]
+    schedule = RefreshSchedule(timedelta(minutes=10), monotonic=lambda: clock_value[0])
+    schedule.note_attempt()
+    schedule.defer(0.0)
+
+    assert schedule.seconds_until_due() == pytest.approx(600.0)
 
 
 def test_malformed_and_non_finite_json_are_rejected() -> None:

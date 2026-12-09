@@ -65,20 +65,6 @@ class WeatherCollector:
                     delay = provider.fallback_interval.total_seconds()
             await self._sleep(max(delay, 0.5))
 
-    async def _run_once_provider(self, provider: _Provider) -> None:
-        try:
-            await provider.service.refresh_if_due()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Background %s collection failed", provider.name)
-
-    async def run_once(self) -> None:
-        """Run one non-overlapping collection pass. Used by verification/tests."""
-        await asyncio.gather(
-            *(self._run_once_provider(provider) for provider in self._providers),
-        )
-
     def _task_done(self, provider: _Provider, task: asyncio.Task[None]) -> None:
         if task.cancelled():
             return
@@ -93,12 +79,17 @@ class WeatherCollector:
             logger.warning("Background %s collector stopped unexpectedly", provider.name)
 
     def start(self) -> tuple[asyncio.Task[None], ...]:
-        running = [provider.task for provider in self._providers]
-        if all(task is not None and not task.done() for task in running):
-            return tuple(task for task in running if task is not None)
+        """Ensure every provider has a live task, restarting only stopped ones.
+
+        Repeated calls are idempotent. A provider task that finished is replaced
+        without cancelling healthy siblings. Unexpected termination is logged
+        and remains visible through ``status()``/``is_running``; the collector
+        does not implement crash-loop backoff or automatic self-healing.
+        """
+        started: list[asyncio.Task[None]] = []
         for provider in self._providers:
             if provider.task is not None and not provider.task.done():
-                provider.task.cancel()
+                continue
             task = asyncio.create_task(
                 self._run_provider(provider),
                 name=f"weather-collector-{provider.name.lower()}",
@@ -107,7 +98,9 @@ class WeatherCollector:
             task.add_done_callback(
                 lambda finished, selected=provider: self._task_done(selected, finished)
             )
-        logger.info("Background weather collectors started")
+            started.append(task)
+        if started:
+            logger.info("Background weather collectors started")
         return tuple(provider.task for provider in self._providers if provider.task is not None)
 
     @property
@@ -128,6 +121,13 @@ class WeatherCollector:
         return bool(tasks) and all(not task.done() for task in tasks)
 
     async def stop(self) -> None:
+        """Cancel loops and wait for coroutine cleanup.
+
+        Persistence work delegated through ``asyncio.to_thread`` cannot be
+        force-terminated by cancelling the awaiting coroutine. Shutdown stops
+        the collection loops; an already-running synchronous SQLite write may
+        finish after this method returns.
+        """
         tasks = self.tasks
         if not tasks:
             return

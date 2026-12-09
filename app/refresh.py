@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from datetime import timedelta
 
+# A provider may ask us to back off for at most one hour. Anything longer is
+# unnecessary for this product and would make a stale cache last too long.
 MAX_RETRY_AFTER_SECONDS = 3600.0
 
 
@@ -28,7 +31,16 @@ class RefreshSchedule:
         self._next_attempt_at = self._monotonic() + self.interval_seconds
 
     def defer(self, seconds: float) -> None:
+        """Move the next attempt later, but never beyond the bounded backoff.
+
+        Invalid non-finite values are ignored. They must never be able to turn
+        the monotonic deadline into NaN, which compares false forever.
+        """
+        if not math.isfinite(seconds):
+            return
         retry_at = self._monotonic() + min(max(seconds, 0.0), MAX_RETRY_AFTER_SECONDS)
+        if not math.isfinite(retry_at):
+            return
         if self._next_attempt_at is None:
             self._next_attempt_at = retry_at
         else:

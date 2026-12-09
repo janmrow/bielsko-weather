@@ -407,6 +407,25 @@ def test_failure_with_cache_retains_value_and_marks_stale() -> None:
     assert fetch.calls == 2
 
 
+def test_imgw_retry_after_defers_the_next_attempt() -> None:
+    from app.http import UpstreamError
+
+    clock = FrozenClock(BASE_TIME)
+    fetch = FakeFetch(
+        UpstreamError("throttled", status_code=429, retry_after_seconds=3600),
+        synop_payload(hour="18"),
+    )
+    service = WeatherService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
+
+    assert get_current(service).status == "unavailable"
+    clock.advance(REFRESH_INTERVAL)
+    assert get_current(service).status == "unavailable"
+    assert fetch.calls == 1
+    clock.advance(timedelta(minutes=50))
+    assert get_current(service).status == "fresh"
+    assert fetch.calls == 2
+
+
 def test_retry_after_failure_uses_new_observation() -> None:
     clock = FrozenClock(BASE_TIME)
     fetch = FakeFetch(
