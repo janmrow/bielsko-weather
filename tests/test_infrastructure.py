@@ -118,6 +118,9 @@ def test_workflow_deploys_only_verified_main_to_protected_environment():
     assert "StrictHostKeyChecking=yes" in workflow
     assert "StrictHostKeyChecking=no" not in workflow
     assert "ssh-keyscan" not in workflow
+    activate = read(SCRIPTS / "activate-release.sh")
+    assert "chown -Rh root:root" in activate
+    assert "chmod -R go-w" in activate
 
     deploy_index = workflow.index("\n  deploy:\n")
     checks = workflow[:deploy_index]
