@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 
@@ -247,6 +248,9 @@ def main(argv: list[str] | None = None) -> int:
                 log("BIELSKO_WEATHER_HOST/PORT are not configured")
                 return 1
             base_url = f"http://{host}:{port}"
+        if urlsplit(base_url).hostname != "127.0.0.1":
+            log(f"refusing non-loopback health URL: {base_url}")
+            return 1
 
         state = read_state(arguments.state_file)
         now = time.time()
