@@ -120,6 +120,96 @@ class ForecastSnapshot:
     daily: tuple[DailyForecast, ...]
     retrieved_at: datetime | None
     stale_after: datetime | None
+    # The clock instant used to select the visible horizon. Keeping it in the
+    # snapshot makes the coverage calculation consistent in the API and UI.
+    captured_at: datetime
+
+
+@dataclass(frozen=True)
+class ForecastCoverage:
+    """Actual coverage of the promised visible forecast horizon."""
+
+    expected_hourly_count: int
+    observed_hourly_count: int
+    expected_daily_count: int
+    observed_daily_count: int
+
+    @property
+    def missing_hourly_count(self) -> int:
+        return max(self.expected_hourly_count - self.observed_hourly_count, 0)
+
+    @property
+    def missing_daily_count(self) -> int:
+        return max(self.expected_daily_count - self.observed_daily_count, 0)
+
+    @property
+    def has_hourly(self) -> bool:
+        return self.observed_hourly_count > 0
+
+    @property
+    def has_daily(self) -> bool:
+        return self.observed_daily_count > 0
+
+    @property
+    def complete(self) -> bool:
+        return (
+            self.observed_hourly_count == self.expected_hourly_count
+            and self.observed_daily_count == self.expected_daily_count
+        )
+
+    @property
+    def partial(self) -> bool:
+        # An entirely unavailable forecast is not an ordinary partial one.
+        return (self.has_hourly or self.has_daily) and not self.complete
+
+
+def _next_full_hour(now: datetime) -> datetime:
+    utc_now = now.astimezone(UTC)
+    start = utc_now.replace(minute=0, second=0, microsecond=0)
+    if start <= utc_now:
+        start += timedelta(hours=1)
+    return start
+
+
+def forecast_hour_slots(now: datetime) -> tuple[datetime, ...]:
+    start = _next_full_hour(now)
+    return tuple(start + timedelta(hours=index) for index in range(VISIBLE_HOURS))
+
+
+def forecast_day_slots(now: datetime) -> tuple[date, ...]:
+    today = now.astimezone(WARSAW_TZ).date()
+    return tuple(today + timedelta(days=index) for index in range(VISIBLE_DAYS))
+
+
+def visible_forecast(
+    hourly: tuple[HourlyForecast, ...],
+    daily: tuple[DailyForecast, ...],
+    now: datetime,
+) -> tuple[tuple[HourlyForecast, ...], tuple[DailyForecast, ...]]:
+    """Keep only entries inside the promised 24-hour / five-local-day horizon."""
+    hour_slots = forecast_hour_slots(now)
+    day_slots = forecast_day_slots(now)
+    hourly_by_time = {item.valid_at: item for item in hourly}
+    daily_by_date = {item.date: item for item in daily}
+    return (
+        tuple(hourly_by_time[slot] for slot in hour_slots if slot in hourly_by_time),
+        tuple(daily_by_date[slot] for slot in day_slots if slot in daily_by_date),
+    )
+
+
+def build_forecast_coverage(
+    hourly: tuple[HourlyForecast, ...],
+    daily: tuple[DailyForecast, ...],
+    now: datetime,
+) -> ForecastCoverage:
+    hour_slots = set(forecast_hour_slots(now))
+    day_slots = set(forecast_day_slots(now))
+    return ForecastCoverage(
+        expected_hourly_count=len(hour_slots),
+        observed_hourly_count=sum(1 for item in hourly if item.valid_at in hour_slots),
+        expected_daily_count=len(day_slots),
+        observed_daily_count=sum(1 for item in daily if item.date in day_slots),
+    )
 
 
 _CONDITION_LABELS = {
@@ -452,13 +542,12 @@ class ForecastService:
                 daily=(),
                 retrieved_at=None,
                 stale_after=None,
+                captured_at=now,
             )
 
         forecast = self._forecast
         age = now - forecast.fetched_at
-        today = now.astimezone(WARSAW_TZ).date()
-        hourly = tuple(item for item in forecast.hourly if item.valid_at > now)[:VISIBLE_HOURS]
-        daily = tuple(item for item in forecast.daily if item.date >= today)[:VISIBLE_DAYS]
+        hourly, daily = visible_forecast(forecast.hourly, forecast.daily, now)
         if not hourly and not daily:
             status: ForecastStatus = "unavailable"
         elif self._last_refresh_failed or age > FORECAST_FRESHNESS_THRESHOLD:
@@ -471,6 +560,7 @@ class ForecastService:
             daily=daily,
             retrieved_at=forecast.fetched_at,
             stale_after=forecast.fetched_at + FORECAST_FRESHNESS_THRESHOLD,
+            captured_at=now,
         )
 
 
@@ -489,6 +579,7 @@ def _condition_to_api(condition: WeatherCondition) -> dict[str, Any]:
 
 
 def forecast_to_api(snapshot: ForecastSnapshot) -> dict[str, Any]:
+    coverage = build_forecast_coverage(snapshot.hourly, snapshot.daily, snapshot.captured_at)
     return {
         "location": {
             "name": LOCATION_NAME,
@@ -506,11 +597,16 @@ def forecast_to_api(snapshot: ForecastSnapshot) -> dict[str, Any]:
         "retrieved_at": _utc_iso(snapshot.retrieved_at),
         "stale_after": _utc_iso(snapshot.stale_after),
         "coverage": {
-            "hourly_count": len(snapshot.hourly),
-            "daily_count": len(snapshot.daily),
-            "has_hourly": bool(snapshot.hourly),
-            "has_daily": bool(snapshot.daily),
-            "partial": bool(snapshot.hourly) != bool(snapshot.daily),
+            "hourly_count": coverage.observed_hourly_count,
+            "daily_count": coverage.observed_daily_count,
+            "expected_hourly_count": coverage.expected_hourly_count,
+            "expected_daily_count": coverage.expected_daily_count,
+            "missing_hourly_count": coverage.missing_hourly_count,
+            "missing_daily_count": coverage.missing_daily_count,
+            "has_hourly": coverage.has_hourly,
+            "has_daily": coverage.has_daily,
+            "complete": coverage.complete,
+            "partial": coverage.partial,
         },
         "timezone": TIMEZONE,
         "units": {

@@ -286,15 +286,16 @@ def static_forecast_snapshot(
         daily=daily,
         retrieved_at=BASE_TIME if with_data else None,
         stale_after=BASE_TIME + timedelta(hours=2) if with_data else None,
+        captured_at=BASE_TIME,
     )
 
 
 class StaticForecastService:
     def __init__(self, snapshot) -> None:
-        self.snapshot = snapshot
+        self._snapshot = snapshot
 
-    async def get_forecast(self):
-        return self.snapshot
+    async def snapshot(self):
+        return self._snapshot
 
 
 def test_dashboard_renders_observations_history_forecast_and_sun(tmp_path) -> None:

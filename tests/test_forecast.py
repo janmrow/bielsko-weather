@@ -13,9 +13,14 @@ from app import forecast
 from app.forecast import (
     FORECAST_FRESHNESS_THRESHOLD,
     FORECAST_REFRESH_INTERVAL,
+    DailyForecast,
     ForecastService,
+    ForecastSnapshot,
+    HourlyForecast,
+    condition_for,
     forecast_to_api,
 )
+from app.presentation import build_forecast_view
 
 BASE_TIME = datetime(2026, 12, 8, 17, 5, tzinfo=UTC)
 
@@ -373,24 +378,25 @@ def test_request_shape_is_fixed_and_bounded(monkeypatch: pytest.MonkeyPatch) -> 
     assert recorded["max_bytes"] == forecast.MAX_RESPONSE_BYTES
 
 
-def test_http_429_is_throttled_like_any_failed_attempt() -> None:
+def test_http_429_retry_after_defers_the_next_forecast_attempt() -> None:
+    from app.http import UpstreamError
+
     clock = FrozenClock(BASE_TIME)
-    request = httpx.Request("GET", forecast.API_URL)
-    response = httpx.Response(429, request=request)
-    error = httpx.HTTPStatusError("rate limited", request=request, response=response)
+    error = UpstreamError("rate limited", status_code=429, retry_after_seconds=3600)
     fetch = FakeFetch(error, forecast_payload())
     service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
 
     first = asyncio.run(service.get_forecast())
-    clock.advance(FORECAST_REFRESH_INTERVAL - timedelta(seconds=1))
+    clock.advance(FORECAST_REFRESH_INTERVAL)
     second = asyncio.run(service.get_forecast())
-    clock.advance(timedelta(seconds=1))
+    assert fetch.calls == 1
+    clock.advance(FORECAST_REFRESH_INTERVAL)
     third = asyncio.run(service.get_forecast())
 
     assert first.status == "unavailable"
     assert second.status == "unavailable"
-    assert fetch.calls == 2
     assert third.status == "fresh"
+    assert fetch.calls == 2
 
 
 def test_forecast_payload_is_not_mutated_by_normalization() -> None:
@@ -682,3 +688,238 @@ def test_hourly_request_horizon_covers_the_cache_lifetime() -> None:
 
     assert len(snapshot.hourly) == 24
     assert snapshot.hourly[0].valid_at > clock.now
+
+
+def forecast_snapshot(payload: dict[str, Any], now: datetime = BASE_TIME) -> ForecastSnapshot:
+    clock = FrozenClock(now)
+    service = ForecastService(fetch_json=FakeFetch(payload), clock=clock, monotonic=clock.monotonic)
+    return asyncio.run(service.get_forecast())
+
+
+def test_coverage_is_complete_only_for_the_full_promised_horizon() -> None:
+    snapshot = forecast_snapshot(forecast_payload())
+    api = forecast_to_api(snapshot)
+
+    assert api["coverage"] == {
+        "hourly_count": 24,
+        "daily_count": 5,
+        "expected_hourly_count": 24,
+        "expected_daily_count": 5,
+        "missing_hourly_count": 0,
+        "missing_daily_count": 0,
+        "has_hourly": True,
+        "has_daily": True,
+        "complete": True,
+        "partial": False,
+    }
+
+
+def test_one_hour_and_five_days_is_partial_not_complete() -> None:
+    payload = forecast_payload(
+        hourly_count=1,
+        hourly_start=datetime(2026, 12, 8, 18, tzinfo=UTC),
+        daily_count=5,
+    )
+    snapshot = forecast_snapshot(payload)
+    api = forecast_to_api(snapshot)
+    view = build_forecast_view(snapshot, BASE_TIME)
+
+    assert len(snapshot.hourly) == 1
+    assert len(snapshot.daily) == 5
+    assert api["coverage"]["hourly_count"] == 1
+    assert api["coverage"]["daily_count"] == 5
+    assert api["coverage"]["missing_hourly_count"] == 23
+    assert api["coverage"]["missing_daily_count"] == 0
+    assert api["coverage"]["partial"] is True
+    assert api["coverage"]["complete"] is False
+    assert view["is_partial"] is True
+    assert "1 z 24 godzin" in view["coverage_label"]
+    assert "5 z 5 dni" in view["coverage_label"]
+
+
+def test_twenty_four_hours_and_one_day_is_partial() -> None:
+    payload = forecast_payload(
+        hourly_count=24,
+        hourly_start=datetime(2026, 12, 8, 18, tzinfo=UTC),
+        daily_count=1,
+    )
+    snapshot = forecast_snapshot(payload)
+    api = forecast_to_api(snapshot)
+
+    assert len(snapshot.hourly) == 24
+    assert len(snapshot.daily) == 1
+    assert api["coverage"]["missing_hourly_count"] == 0
+    assert api["coverage"]["missing_daily_count"] == 4
+    assert api["coverage"]["partial"] is True
+
+
+def test_a_missing_internal_hour_is_detected_without_using_later_hours_as_a_substitute() -> None:
+    payload = forecast_payload(
+        hourly_count=25,
+        hourly_start=datetime(2026, 12, 8, 18, tzinfo=UTC),
+    )
+    for key in ("time", "temperature_2m", "precipitation_probability", "weather_code"):
+        payload["hourly"][key].pop(5)
+
+    snapshot = forecast_snapshot(payload)
+    api = forecast_to_api(snapshot)
+
+    assert len(snapshot.hourly) == 23
+    assert api["coverage"]["hourly_count"] == 23
+    assert api["coverage"]["missing_hourly_count"] == 1
+    assert api["coverage"]["partial"] is True
+    # The only replacement candidate is outside the promised horizon and must
+    # not make the missing 23:00 slot appear complete.
+    assert snapshot.hourly[-1].valid_at == datetime(2026, 12, 9, 17, tzinfo=UTC)
+    assert all(item.valid_at != datetime(2026, 12, 8, 23, tzinfo=UTC) for item in snapshot.hourly)
+
+
+def test_a_missing_internal_local_day_is_detected_without_substitution() -> None:
+    payload = forecast_payload(
+        daily_count=6,
+        daily_start=datetime(2026, 12, 7, 23, tzinfo=UTC),
+    )
+    for key in (
+        "time",
+        "temperature_2m_max",
+        "temperature_2m_min",
+        "weather_code",
+        "precipitation_probability_max",
+        "sunrise",
+        "sunset",
+    ):
+        payload["daily"][key].pop(2)
+
+    snapshot = forecast_snapshot(payload)
+    api = forecast_to_api(snapshot)
+
+    assert [item.date.isoformat() for item in snapshot.daily] == [
+        "2026-12-08",
+        "2026-12-09",
+        "2026-12-11",
+        "2026-12-12",
+    ]
+    assert api["coverage"]["daily_count"] == 4
+    assert api["coverage"]["missing_daily_count"] == 1
+    assert api["coverage"]["partial"] is True
+    assert all(item.date.isoformat() != "2026-12-13" for item in snapshot.daily)
+
+
+def test_hourly_only_and_daily_only_are_both_partial() -> None:
+    hourly_only = forecast_snapshot(
+        forecast_payload(
+            hourly_count=24,
+            hourly_start=datetime(2026, 12, 8, 18, tzinfo=UTC),
+            daily_count=1,
+            daily_start=datetime(2026, 12, 12, 23, tzinfo=UTC),
+        )
+    )
+    daily_only = forecast_snapshot(
+        forecast_payload(
+            hourly_count=1,
+            hourly_start=datetime(2026, 12, 8, 0, tzinfo=UTC),
+            daily_count=5,
+        )
+    )
+
+    hourly_api = forecast_to_api(hourly_only)
+    daily_api = forecast_to_api(daily_only)
+
+    assert hourly_only.hourly and not hourly_only.daily
+    assert hourly_api["coverage"]["has_hourly"] is True
+    assert hourly_api["coverage"]["has_daily"] is False
+    assert hourly_api["coverage"]["partial"] is True
+
+    assert daily_only.daily and not daily_only.hourly
+    assert daily_api["coverage"]["has_hourly"] is False
+    assert daily_api["coverage"]["has_daily"] is True
+    assert daily_api["coverage"]["partial"] is True
+
+
+def test_an_entirely_expired_forecast_is_unavailable_not_partial() -> None:
+    clock = FrozenClock(BASE_TIME)
+    service = ForecastService(
+        fetch_json=FakeFetch(forecast_payload()), clock=clock, monotonic=clock.monotonic
+    )
+    asyncio.run(service.refresh())
+    clock.advance(timedelta(days=10))
+    snapshot = asyncio.run(service.snapshot())
+    api = forecast_to_api(snapshot)
+
+    assert snapshot.status == "unavailable"
+    assert api["coverage"]["has_hourly"] is False
+    assert api["coverage"]["has_daily"] is False
+    assert api["coverage"]["partial"] is False
+    assert api["coverage"]["complete"] is False
+
+
+def test_stale_and_partial_are_reported_as_separate_facts() -> None:
+    snapshot = ForecastSnapshot(
+        status="stale",
+        hourly=tuple(
+            HourlyForecast(
+                valid_at=BASE_TIME + timedelta(hours=index + 1),
+                temperature_c=1.0,
+                precipitation_probability_pct=10.0,
+                weather_code=3,
+                condition=condition_for(3),
+            )
+            for index in range(1)
+        ),
+        daily=tuple(
+            DailyForecast(
+                date=date(2026, 12, 8) + timedelta(days=index),
+                temperature_min_c=-2.0,
+                temperature_max_c=3.0,
+                weather_code=3,
+                condition=condition_for(3),
+                precipitation_probability_max_pct=80.0,
+                sunrise=None,
+                sunset=None,
+                daylight_duration_minutes=None,
+            )
+            for index in range(5)
+        ),
+        retrieved_at=BASE_TIME - timedelta(hours=3),
+        stale_after=BASE_TIME - timedelta(hours=1),
+        captured_at=BASE_TIME,
+    )
+
+    api = forecast_to_api(snapshot)
+    view = build_forecast_view(snapshot, BASE_TIME)
+
+    assert api["status"] == "stale"
+    assert api["coverage"]["partial"] is True
+    assert view["is_stale"] is True
+    assert view["is_partial"] is True
+
+
+def test_coverage_across_spring_and_autumn_dst_transitions() -> None:
+    spring_now = datetime(2026, 3, 29, 0, 30, tzinfo=UTC)
+    spring = forecast_snapshot(
+        forecast_payload(
+            hourly_count=28,
+            hourly_start=datetime(2026, 3, 29, 0, tzinfo=UTC),
+            daily_count=6,
+            daily_start=datetime(2026, 3, 28, 23, tzinfo=UTC),
+        ),
+        now=spring_now,
+    )
+    autumn_now = datetime(2026, 10, 24, 23, 30, tzinfo=UTC)
+    autumn = forecast_snapshot(
+        forecast_payload(
+            hourly_count=28,
+            hourly_start=datetime(2026, 10, 24, 23, tzinfo=UTC),
+            daily_count=6,
+            daily_start=datetime(2026, 10, 24, 22, tzinfo=UTC),
+        ),
+        now=autumn_now,
+    )
+
+    for snapshot in (spring, autumn):
+        api = forecast_to_api(snapshot)
+        assert api["coverage"]["expected_hourly_count"] == 24
+        assert api["coverage"]["expected_daily_count"] == 5
+        assert api["coverage"]["complete"] is True
+        assert len(snapshot.hourly) == 24
+        assert len(snapshot.daily) == 5

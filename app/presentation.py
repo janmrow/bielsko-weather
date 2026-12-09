@@ -18,6 +18,7 @@ from .forecast import (
     LICENSE_URL,
     DailyForecast,
     ForecastSnapshot,
+    build_forecast_coverage,
 )
 from .forecast import (
     SOURCE_NAME as FORECAST_SOURCE_NAME,
@@ -345,6 +346,7 @@ def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, 
         )
 
     trend = build_hourly_trend(snapshot.hourly)
+    coverage = build_forecast_coverage(snapshot.hourly, snapshot.daily, snapshot.captured_at)
     retrieved_display = format_datetime_local(snapshot.retrieved_at)
     stale_after_display = format_datetime_local(snapshot.stale_after)
     detail = ""
@@ -361,18 +363,28 @@ def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, 
         detail = "Nie udało się pobrać prognozy modelowej."
     elif snapshot.retrieved_at is not None:
         detail = f"Prognoza pobrana {retrieved_display}."
-    if snapshot.status != "unavailable" and (not hourly_items or not daily_items):
-        missing = "godzinowa" if not hourly_items else "dzienna"
-        partial = f"Brak użytecznej prognozy {missing} w tym pobraniu."
-        detail = f"{detail} {partial}".strip()
+
+    if snapshot.status == "unavailable":
+        coverage_label = "Brak użytecznej prognozy w wybranym horyzoncie."
+    elif coverage.complete:
+        coverage_label = "Pełne pokrycie 24 godzin i 5 dni."
+    else:
+        coverage_label = (
+            f"Prognoza częściowa: dostępne {coverage.observed_hourly_count} z "
+            f"{coverage.expected_hourly_count} godzin i {coverage.observed_daily_count} z "
+            f"{coverage.expected_daily_count} dni."
+        )
+        detail = f"{detail} {coverage_label}".strip()
 
     return {
         "status": snapshot.status,
         "status_label": _FORECAST_STATUS_LABELS[snapshot.status],
         "detail": detail,
-        "has_hourly": bool(hourly_items),
-        "has_daily": bool(daily_items),
-        "is_partial": snapshot.status != "unavailable" and (not hourly_items or not daily_items),
+        "coverage_label": coverage_label,
+        "coverage": coverage,
+        "has_hourly": coverage.has_hourly,
+        "has_daily": coverage.has_daily,
+        "is_partial": coverage.partial and snapshot.status != "unavailable",
         "hourly_count": len(hourly_items),
         "daily_count": len(daily_items),
         "hourly": hourly_items,
