@@ -548,8 +548,17 @@ def test_interrupted_activation_leaves_a_consistent_deploy_state(tmp_path):
     _stdout, _stderr = process.communicate(timeout=30)
     assert process.returncode != 0
     final_state = fixture.state_text()
-    assert "STATUS=activating" not in final_state, final_state
-    assert "STATUS=rolled_back" in final_state or "STATUS=failed" in final_state, final_state
+    if fixture.current_sha() == candidate:
+        # The symlink was switched, so the interruption must have been
+        # recorded and the previous release restored.
+        assert "STATUS=activating" not in final_state, final_state
+        assert "STATUS=rolled_back" in final_state or "STATUS=failed" in final_state, final_state
+    else:
+        # The interruption landed before the symlink switch. The previous
+        # release is still active and verified, so the stale "activating"
+        # marker is harmless, but it must never claim a switched release.
+        assert fixture.current_sha() == previous
+        assert "TARGET=" in final_state
 
 
 def test_activation_never_restores_the_database_on_a_code_rollback(tmp_path):

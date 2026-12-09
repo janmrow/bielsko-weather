@@ -181,8 +181,14 @@ current_release_sha() {
 atomic_symlink() {
     local target=$1 link=$2 temporary
     temporary="${link}.new.$$"
-    ln -s -- "$target" "$temporary" || die "cannot create symlink: $temporary"
-    mv -Tf -- "$temporary" "$link" || die "cannot activate symlink: $link"
+    ln -s -- "$target" "$temporary" || {
+        log "ERROR: cannot create symlink: $temporary"
+        return 1
+    }
+    mv -Tf -- "$temporary" "$link" || {
+        log "ERROR: cannot activate symlink: $link"
+        return 1
+    }
 }
 
 write_deploy_state() {

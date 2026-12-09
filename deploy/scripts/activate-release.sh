@@ -208,10 +208,12 @@ on_interrupt() {
 }
 trap on_interrupt INT TERM HUP
 
+SWITCHED=1
 write_deploy_state activating "$previous" "$old_previous" "$target"
 log "activating $target (previous: ${previous:-none})"
-SWITCHED=1
-atomic_symlink "releases/$target" "$CURRENT_LINK"
+if ! atomic_symlink "releases/$target" "$CURRENT_LINK"; then
+    handle_failure "cannot activate the candidate symlink"
+fi
 
 "$SYSTEMCTL" reset-failed "$SERVICE_NAME" >/dev/null 2>&1 || true
 if ! "$SYSTEMCTL" restart "$SERVICE_NAME"; then
