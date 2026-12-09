@@ -399,6 +399,28 @@ def test_http_429_retry_after_defers_the_next_forecast_attempt() -> None:
     assert fetch.calls == 2
 
 
+def test_http_429_without_retry_after_keeps_the_normal_interval() -> None:
+    from app.http import UpstreamError
+
+    clock = FrozenClock(BASE_TIME)
+    fetch = FakeFetch(
+        UpstreamError("rate limited", status_code=429),
+        forecast_payload(),
+    )
+    service = ForecastService(fetch_json=fetch, clock=clock, monotonic=clock.monotonic)
+
+    first = asyncio.run(service.get_forecast())
+    clock.advance(FORECAST_REFRESH_INTERVAL - timedelta(seconds=1))
+    second = asyncio.run(service.get_forecast())
+    clock.advance(timedelta(seconds=1))
+    third = asyncio.run(service.get_forecast())
+
+    assert first.status == "unavailable"
+    assert second.status == "unavailable"
+    assert fetch.calls == 2
+    assert third.status == "fresh"
+
+
 def test_forecast_payload_is_not_mutated_by_normalization() -> None:
     clock = FrozenClock(BASE_TIME)
     payload = forecast_payload()
