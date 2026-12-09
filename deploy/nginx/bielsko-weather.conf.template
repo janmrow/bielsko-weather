@@ -1,0 +1,56 @@
+# Managed by deploy/scripts/bootstrap.sh. Do not edit by hand.
+#
+# Mikrus terminates TLS for the managed subdomain and forwards plaintext HTTP
+# to this IPv6 listener. Uvicorn stays on loopback. If an IPv4 Mikrus port is
+# used instead, add `listen 0.0.0.0:__PUBLIC_PORT__;` to both server blocks.
+#
+# This file intentionally does not set security headers: the application sets
+# CSP, nosniff, frame and referrer policies. HSTS is managed at the TLS
+# termination boundary, not here.
+
+server {
+    listen [::]:__PUBLIC_PORT__ default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen [::]:__PUBLIC_PORT__;
+    server_name __PUBLIC_HOST__;
+    server_tokens off;
+
+    # No access log: the Mikrus proxy address is shared, so it does not identify
+    # visitors. Application and error logs remain available in journald/nginx.
+    access_log off;
+    error_log /var/log/nginx/bielsko-weather-error.log warn;
+
+    client_max_body_size 16k;
+    client_header_buffer_size 4k;
+    large_client_header_buffers 4 8k;
+    client_body_timeout 10s;
+    client_header_timeout 10s;
+    keepalive_timeout 30s;
+    send_timeout 30s;
+    reset_timedout_connection on;
+
+    location / {
+        limit_except GET HEAD {
+            deny all;
+        }
+
+        proxy_pass http://127.0.0.1:__INTERNAL_PORT__;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Connection "";
+        proxy_set_header X-Real-IP "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Forwarded-Proto "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_connect_timeout 5s;
+        proxy_send_timeout 30s;
+        proxy_read_timeout 30s;
+        proxy_redirect off;
+        proxy_intercept_errors off;
+        proxy_buffering on;
+    }
+}

@@ -1,0 +1,14 @@
+# Installed as /etc/bielsko-weather/environment by bootstrap.sh.
+# This file contains no secrets. Keep it root-owned and readable by the
+# bielsko-weather service group only (root:bielsko-weather, mode 0640).
+#
+# The database must live outside release directories and survive deployments.
+BIELSKO_WEATHER_DB_PATH=/var/lib/bielsko-weather/weather.sqlite3
+
+# Uvicorn listens on loopback only. The public port belongs to Nginx.
+BIELSKO_WEATHER_HOST=127.0.0.1
+BIELSKO_WEATHER_PORT=18080
+
+# Optional: confirmed public HTTPS URL, used by manual smoke tests.
+# Leave empty until the Mikrus subdomain is configured.
+BIELSKO_WEATHER_PUBLIC_URL=

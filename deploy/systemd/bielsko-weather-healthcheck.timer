@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic local health check for Bielsko Weather
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Unit=bielsko-weather-healthcheck.service
+
+[Install]
+WantedBy=timers.target
