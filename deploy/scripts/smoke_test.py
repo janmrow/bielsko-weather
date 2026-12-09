@@ -161,6 +161,9 @@ def run_checks(base_url: str, mode: str, timeout: float = 10.0, *, opener=urlope
                     )
                 if b"Bielsko" not in response.body or b"<html" not in response.body.lower():
                     raise SmokeFailure("content", f"{name}: dashboard content is missing")
+                lowered = response.body.lower()
+                if b'src="http://' in lowered or b'href="http://' in lowered:
+                    raise SmokeFailure("content", f"{name}: insecure asset or link reference")
                 _expect_header(response, name, "Content-Security-Policy", "default-src 'none'")
                 _expect_header(response, name, "Content-Security-Policy", "frame-ancestors 'none'")
                 _expect_header(response, name, "X-Content-Type-Options", "nosniff")
