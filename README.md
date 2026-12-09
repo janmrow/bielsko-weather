@@ -28,6 +28,16 @@ uv run uvicorn app.main:app --reload
 
 Panel: <http://127.0.0.1:8000>. API: <http://127.0.0.1:8000/api/weather/current>.
 
+Wdrożenie produkcyjne instaluje tylko zależności runtime i uruchamia zainstalowany
+plik wykonywalny, bez niejawnej synchronizacji `uv`:
+
+```bash
+uv sync --locked --no-dev
+.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Szczegóły, backup i monitoring: [docs/operations.md](docs/operations.md).
+
 Baza domyślnie powstaje w `data/bielsko-weather.sqlite3`. Ścieżkę można zmienić przez `BIELSKO_WEATHER_DB_PATH`:
 
 ```bash
@@ -42,7 +52,7 @@ Katalog nadrzędny bazy musi być zapisywalny przez proces aplikacji. Aplikacja 
 - `GET /` — panel HTML. `?metric=temperature|humidity|pressure` wybiera wykres pogody, a `?aq=pm25|pm10|no2|o3|so2|co` wykres jakości powietrza. Nieprawidłowa wartość jest odrzucana kodem 400. Wybory są niezależne i zachowywane w linkach przełączników.
 - `GET /api/weather/current` — najnowszy zaakceptowany pomiar IMGW.
 - `GET /api/weather/history` — pomiary IMGW z poprzednich 24 godzin.
-- `GET /api/weather/forecast` — znormalizowana prognoza Open-Meteo.
+- `GET /api/weather/forecast` — znormalizowana prognoza Open-Meteo. `coverage` podaje dostępne i oczekiwane liczby godzin/dni, liczbę braków oraz `partial`/`complete`.
 - `GET /api/air-quality/current` — obie stacje GIOŚ, metadane, oficjalny indeks, pomiary, jednostki, znaczniki czasu, aktualność i pokrycie.
 - `GET /api/air-quality/history?pollutant=pm10` — ograniczone 24-godzinne serie dla obsługiwanego zanieczyszczenia. Domyślnie `pm10`; inne wartości są odrzucane kodem 400.
 - `GET /healthz` — lekka liveness. Nie wykonuje żadnych zewnętrznych ani kosztownych operacji.
@@ -54,7 +64,7 @@ Odpowiedzi dynamiczne mają `Cache-Control: no-store`. Brak wartości to `null`,
 
 - Pogoda: `fresh` (pomiar nie starszy niż 90 minut), `stale` (po nieudanym odświeżeniu lub po przekroczeniu progu) i `unavailable` (brak poprawnego pomiaru).
 - Jakość powietrza: `fresh`/`stale`/`unavailable` dla każdego kanału oraz `no_index` dla oficjalnego „Brak indeksu”. Indeks może być niedostępny mimo poprawnych stężeń; nie jest wtedy odtwarzany z pomiarów.
-- Prognoza: `fresh`/`stale`/`unavailable`. Wyczerpana prognoza nie jest prezentowana jako przyszła; `coverage.partial` oznacza, że dostępna jest tylko część godzinowa lub dzienna. Czas pobrania pozostaje widoczny.
+- Prognoza: `fresh`/`stale`/`unavailable`. Wyczerpana prognoza nie jest prezentowana jako przyszła. `coverage.partial` oznacza, że w obrębie obiecanego horyzontu brakuje części z 24 przyszłych godzin lub 5 lokalnych dni; `coverage.complete` wymaga pełnych obu serii. Późniejsze wpisy spoza horyzontu nie zastępują brakujących wcześniejszych. Czas pobrania pozostaje widoczny.
 - Historia: `coverage.status` to `empty`/`partial`/`complete`, a `storage.status` odróżnia poprawny pusty odczyt od awarii bazy. W `/api/air-quality/current` pokrycie stacji ma osobne wartości `unavailable`/`partial`/`complete`.
 
 ## Źródła i znaczniki czasu
@@ -85,9 +95,10 @@ Mapowanie jest stałe i zweryfikowane. Aplikacja nie pobiera metadanych wszystki
 - GIOŚ przy pierwszym pobraniu dostarcza około trzech dni danych, więc wykres 24-godzinny jest użyteczny od razu, bez czekania dobę.
 - Obserwacje IMGW trafiają do tabeli `observations`, a jakość powietrza do `air_quality_observations`. Klucz GIOŚ obejmuje stację, kanał i czas obserwacji.
 - Numeryczna poprawka z nowszym czasem pobrania zastępuje wartość i zdejmuje unieważnienie. Starsze pobranie nie nadpisuje nowszego. Jawny `null` dla godziny starszej niż dwie godziny oznacza unieważnienie istniejącego wpisu; `null` dla bieżącej godziny jest ignorowany. Błąd żądania nigdy nie usuwa historii.
+- Unieważnienie obowiązuje w pamięci nawet wtedy, gdy zapis do bazy się nie powiedzie; historia nie pokazuje wtedy unieważnionej wartości, a zapis jest ponawiany przy kolejnym udanym cyklu GIOŚ. Po restarcie procesu unieważnienie, którego nie udało się zapisać, nie jest trwałe — stary wpis może wrócić do najbliższego odświeżenia. To świadoma granica bez dziennika transakcji.
 - Po restarcie odtwarzane są ostatnie pomiary z bazy. Oficjalny indeks GIOŚ nie jest zapisywany; po restarcie jest niedostępny do pierwszego udanego odświeżenia i nie jest rekonstruowany ze stężeń.
 - Inicjalizacja schematu jest addytywna i idempotentna. Aplikacja nie usuwa ani nie migruje destrukcyjnie istniejącej bazy.
-- Baza używa SQLite w trybie WAL, `busy_timeout = 5 s` i krótkich połączeń. Przy typowym ruchu przybywa około 9 tys. wierszy pogody i 70 tys. wierszy jakości powietrza rocznie; bez retencji odpowiada to kilkunastu megabajtom rocznie. Szczegóły backupu i wzrostu: [docs/operations.md](docs/operations.md).
+- Pogoda i jakość powietrza współdzielą jedną bazę SQLite w typowej konfiguracji. Baza używa WAL, `busy_timeout = 5 s` i krótkich połączeń; współbieżne zapisy obu providerów i odczyty historii są pokryte testami na prawdziwym pliku. Przy typowym ruchu przybywa około 9 tys. wierszy pogody i 70 tys. wierszy jakości powietrza rocznie; bez retencji odpowiada to kilkunastu megabajtom rocznie. Szczegóły backupu i wzrostu: [docs/operations.md](docs/operations.md).
 
 ## Bezpieczeństwo i prywatność
 
@@ -95,7 +106,7 @@ Mapowanie jest stałe i zweryfikowane. Aplikacja nie pobiera metadanych wszystki
 - Adresy dostawców są stałe; nie ma dowolnych żądań wychodzących ani publicznych endpointów zapisu.
 - Zapytania SQL są parametryzowane, a dane dostawców traktowane jako niezaufane. Błędy wewnętrzne nie są ujawniane w HTML/API.
 - Nagłówki bezpieczeństwa obejmują m.in. restrykcyjny CSP bez inline script/style, `nosniff`, `no-referrer`, `DENY` dla ramek oraz `base-uri`/`form-action`.
-- Zależności są zablokowane w `uv.lock`. Lokalny `pip-audit` nie zgłosił znanych podatności w dniu weryfikacji.
+- Zależności są zablokowane w `uv.lock`. Lokalny `pip-audit` nie zgłosił znanych podatności 9 grudnia 2026.
 
 ## Sprawdzenia
 
@@ -122,7 +133,7 @@ Po uruchomieniu aplikacji:
 2. Sprawdź sekcję jakości powietrza: dwie stacje, typ stacji, oficjalny indeks z kategorią i czasem obliczenia, wartości z jednostkami, okresy uśredniania, aktualność, stany braku danych i informację o nieobsługiwanych parametrach. Upewnij się, że brak pomiaru nie jest pokazany jako zero.
 3. Przełącz wykres jakości powietrza między PM2,5, PM10, NO2, O3, SO2 i CO. Sprawdź wspólną skalę, dwie różne linie, legendę, przerwy w danych i tabelę dokładnych wartości.
 4. Sprawdź historię pogody: przełącz temperature/wilgotność/ciśnienie, min./maks., etykiety osi i komunikat o pokryciu.
-5. Sprawdź prognozę: 24 godziny, pięć dni, ikony nocne, prawdopodobieństwo opadu, wschód/zachód i etykietę „prognoza modelowa”. Nie może ona wyglądać jak pomiar IMGW.
+5. Sprawdź prognozę: 24 godziny, pięć dni, ikony nocne, prawdopodobieństwo opadu, wschód/zachód i etykietę „prognoza modelowa”. Nie może ona wyglądać jak pomiar IMGW. Przy brakujących godzinach lub dniach w obrębie horyzontu musi pojawić się „Prognoza częściowa” z rzeczywistą liczbą dostępnych pozycji, a nie fałszywe „pełne pokrycie”.
 6. Porównaj dane z API:
 
    ```bash
@@ -146,5 +157,6 @@ Po uruchomieniu aplikacji:
 - Aplikacja nie oblicza własnego indeksu miejskiego i nie porównuje stężeń godzinowych z normami rocznymi lub dobowymi jako „przekroczenia”.
 - Godziny niejednoznaczne przy zmianie czasu są pomijane; nie są zgadywane ani scalane.
 - Indeks GIOŚ nie jest trwały między restartami.
+- Unieważnienie GIOŚ, którego nie udało się zapisać przed restartem, nie jest trwałe; szczegóły w sekcji o zbieraniu i w [docs/operations.md](docs/operations.md).
 - Panel jest publiczny i nie ma uwierzytelniania; jest przeznaczony do odczytu.
 - Wdrożenie produkcyjne, systemd, HTTPS, reverse proxy, DNS, CD i monitoring zewnętrzny należą do Milestone 4.

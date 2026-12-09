@@ -1,7 +1,7 @@
 [project]
 name = "bielsko-weather"
-version = "0.1.0"
-description = "Polski panel pogodowy dla Bielska-Białej oparty na danych IMGW-PIB"
+version = "0.4.0"
+description = "Polski panel pogodowy i jakości powietrza dla Bielska-Białej"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165,<1.0",
