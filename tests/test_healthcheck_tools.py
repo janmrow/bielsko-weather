@@ -166,6 +166,19 @@ def _main_args(tmp_path: Path) -> list[str]:
     ]
 
 
+def test_main_rejects_non_loopback_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(healthcheck, "service_active", lambda *_: True)
+    monkeypatch.setattr(healthcheck, "active_seconds", lambda *_: 999.0)
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("probe must not run for a non-loopback URL")
+
+    monkeypatch.setattr(healthcheck, "probe", unexpected)
+    arguments = _main_args(tmp_path)
+    arguments[arguments.index("--base-url") + 1] = "http://example.com:18080"
+    assert healthcheck.main(arguments) == 1
+
+
 def test_main_skips_during_maintenance(tmp_path, monkeypatch):
     (tmp_path / "maintenance").write_text("", encoding="utf-8")
     monkeypatch.setattr(healthcheck, "service_active", lambda *_: True)
