@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Mapping
+import math
+import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
 
-DEFAULT_USER_AGENT = "BielskoWeather/0.3"
+from .refresh import MAX_RETRY_AFTER_SECONDS
+
+DEFAULT_USER_AGENT = "BielskoWeather/0.4"
 DEFAULT_TOTAL_TIMEOUT_SECONDS = 10.0
-MAX_RETRY_AFTER_SECONDS = 3600.0
 _JSON_CONTENT_TYPES = frozenset({"application/json", "application/ld+json"})
+_DELAY_SECONDS = re.compile(r"[0-9]+")
 
 
 class UpstreamError(RuntimeError):
@@ -35,21 +39,35 @@ class UpstreamResponseTooLarge(UpstreamError):
 
 
 def _parse_retry_after(value: str | None, now: datetime) -> float | None:
+    """Parse RFC 9110 Retry-After and return a bounded non-negative delay.
+
+    Only ASCII delay-seconds (``1*DIGIT``) and IMF-fixdate-style HTTP dates are
+    accepted. Empty, negative, fractional, non-finite or malformed values return
+    ``None`` so the caller falls back to the provider's normal refresh interval.
+    A valid date in the past yields zero; the normal interval still applies
+    because a failed attempt moves the deadline forward before deferring.
+    """
     if value is None:
         return None
     text = value.strip()
     if not text:
         return None
+    if _DELAY_SECONDS.fullmatch(text):
+        if len(text) > 20:
+            return MAX_RETRY_AFTER_SECONDS
+        return min(float(int(text)), MAX_RETRY_AFTER_SECONDS)
     try:
-        seconds = float(text)
-    except ValueError:
-        try:
-            retry_at = parsedate_to_datetime(text)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if retry_at.tzinfo is None:
-            retry_at = retry_at.replace(tzinfo=UTC)
+        retry_at = parsedate_to_datetime(text)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=UTC)
+    try:
         seconds = (retry_at.astimezone(UTC) - now).total_seconds()
+    except (OverflowError, ValueError):
+        return None
+    if not math.isfinite(seconds):
+        return None
     return min(max(seconds, 0.0), MAX_RETRY_AFTER_SECONDS)
 
 
@@ -73,7 +91,6 @@ async def fetch_json(
     total_timeout_seconds: float = DEFAULT_TOTAL_TIMEOUT_SECONDS,
     max_bytes: int,
     transport: httpx.AsyncBaseTransport | None = None,
-    client_factory: Callable[..., httpx.AsyncClient] | None = None,
 ) -> Any:
     """Fetch one fixed JSON/JSON-LD resource with bounded time, size and redirects."""
     if max_bytes <= 0:
@@ -88,10 +105,9 @@ async def fetch_json(
     }
     if transport is not None:
         client_kwargs["transport"] = transport
-    factory = client_factory or httpx.AsyncClient
 
     try:
-        async with factory(**client_kwargs) as client:
+        async with httpx.AsyncClient(**client_kwargs) as client:
             async with asyncio.timeout(total_timeout_seconds):
                 async with client.stream("GET", url, params=params) as response:
                     if response.status_code == 429:
