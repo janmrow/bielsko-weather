@@ -173,6 +173,7 @@ handle_failure() {
             log "cannot restore the previous symlink; manual intervention required"
             exit 2
         fi
+        "$SYSTEMCTL" reset-failed "$SERVICE_NAME" >/dev/null 2>&1 || true
         "$SYSTEMCTL" restart "$SERVICE_NAME" || true
         if wait_ready && verify_process "$PREVIOUS_DIR" && smoke; then
             write_deploy_state rolled_back "$previous" "$old_previous" "$target" || true
@@ -204,6 +205,7 @@ log "activating $target (previous: ${previous:-none})"
 SWITCHED=1
 atomic_symlink "releases/$target" "$CURRENT_LINK"
 
+"$SYSTEMCTL" reset-failed "$SERVICE_NAME" >/dev/null 2>&1 || true
 if ! "$SYSTEMCTL" restart "$SERVICE_NAME"; then
     handle_failure "service restart failed"
 fi
