@@ -1,0 +1,36 @@
+[Unit]
+Description=Verified SQLite backup for Bielsko Weather
+Documentation=https://github.com/janmrow/bielsko-weather
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=bielsko-weather
+Group=bielsko-weather
+EnvironmentFile=/etc/bielsko-weather/environment
+UMask=0077
+ExecStart=/usr/bin/python3 /usr/local/lib/bielsko-weather/database.py backup --database ${BIELSKO_WEATHER_DB_PATH} --destination-dir /var/backups/bielsko-weather --kind daily --retain-daily 7 --retain-predeploy 3 --retain-manual 5
+TimeoutStartSec=300s
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+ReadWritePaths=/var/lib/bielsko-weather /var/backups/bielsko-weather
+SyslogIdentifier=bielsko-weather-backup
+StandardOutput=journal
+StandardError=journal

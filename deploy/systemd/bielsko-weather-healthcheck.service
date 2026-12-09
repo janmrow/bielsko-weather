@@ -1,0 +1,32 @@
+[Unit]
+Description=Local health check for Bielsko Weather
+Documentation=https://github.com/janmrow/bielsko-weather
+After=bielsko-weather.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=/etc/bielsko-weather/environment
+ExecStart=/usr/bin/python3 /usr/local/lib/bielsko-weather/healthcheck.py --service bielsko-weather --state-file /var/lib/bielsko-weather-health/state.json --lock-file /var/lib/bielsko-weather/deploy.lock --maintenance-file /etc/bielsko-weather/maintenance
+TimeoutStartSec=60s
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+StateDirectory=bielsko-weather-health
+StateDirectoryMode=0700
+SyslogIdentifier=bielsko-weather-healthcheck
+StandardOutput=journal
+StandardError=journal
