@@ -44,7 +44,7 @@ exec "$PYTHON" "$DATABASE_TOOL" restore \
     --backup "$backup" \
     --database "$DB_PATH" \
     --backup-dir "$BACKUP_DIR" \
-    --quarantine-dir "$DATA_DIR/recovery" \
+    --quarantine-dir "$(dirname -- "$DB_PATH")/recovery" \
     --service "$SERVICE_NAME" \
     --health-url "$(internal_url)" \
     --lock-file "$LOCK_FILE" \
