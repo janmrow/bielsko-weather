@@ -121,7 +121,9 @@ for directory in "$APP_ROOT" "$RELEASES_DIR" "$DATA_DIR" "$BACKUP_DIR" \
 done
 install -d -o root -g root -m 0755 "$APP_ROOT"
 install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$RELEASES_DIR"
-install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$APP_ROOT/python"
+if [[ ! -d $APP_ROOT/python ]]; then
+    install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$APP_ROOT/python"
+fi
 install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0700 "$DATA_DIR"
 install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0700 "$BACKUP_DIR"
 install -d -o root -g root -m 0755 "$(dirname -- "$ENV_FILE")"
@@ -165,14 +167,18 @@ fi
 [[ -x $UV_BIN ]] || die "uv is not executable: $UV_BIN"
 
 log "ensuring Python 3.12 is available for $DEPLOY_USER under $APP_ROOT/python"
-runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
+if ! runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
     UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
     UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
-    timeout 600 "$UV_BIN" python install 3.12
-runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
-    UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
-    UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
-    timeout 60 "$UV_BIN" python find 3.12 >/dev/null
+    timeout 60 "$UV_BIN" python find --managed-python 3.12 >/dev/null 2>&1; then
+    chown -Rh "$DEPLOY_USER":"$DEPLOY_GROUP" "$APP_ROOT/python"
+    runuser -u "$DEPLOY_USER" -- env HOME="$DEPLOY_HOME" \
+        UV_CACHE_DIR=/var/cache/bielsko-weather/uv \
+        UV_PYTHON_INSTALL_DIR="$APP_ROOT/python" \
+        timeout 600 "$UV_BIN" python install 3.12
+fi
+chown -Rh root:root "$APP_ROOT/python"
+chmod -R go-w "$APP_ROOT/python"
 
 install -o root -g root -m 0755 "$SCRIPT_DIR/database.py" "$LIB_DIR/database.py"
 install -o root -g root -m 0755 "$SCRIPT_DIR/healthcheck.py" "$LIB_DIR/healthcheck.py"

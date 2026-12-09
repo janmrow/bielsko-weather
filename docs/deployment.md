@@ -158,7 +158,8 @@ Bootstrap:
   `bielsko-deploy` (wdrożenia, bez grup administracyjnych),
 - tworzy katalogi wydań, danych, backupów, konfiguracji i cache,
 - instaluje uv oraz Python 3.12 w `/opt/bielsko-weather/python` (poza `/home`,
-  ponieważ usługa działa z `ProtectHome=true`),
+  ponieważ usługa działa z `ProtectHome=true`); po instalacji interpreter jest
+  root-owned i tylko do odczytu dla użytkownika wdrożeniowego,
 - instaluje skrypty root-owned w `/usr/local/bin`, `/usr/local/sbin` i
   `/usr/local/lib/bielsko-weather`,
 - instaluje jednostki systemd i fragment sudoers, walidując go przez `visudo`,
