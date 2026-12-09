@@ -609,6 +609,9 @@ class AirQualityService:
                 readings = []
             # A write may have failed, leaving a stale invalidated row in
             # SQLite. Pending invalidations still govern what may be shown.
+            # This filter is lock-free: a successful commit landing between the
+            # DB read and this check can affect at most one in-flight response;
+            # the repeatable write-failure path is the one that must stay closed.
             invalidated = (
                 invalidated_at_start
                 | self._published_invalidations()

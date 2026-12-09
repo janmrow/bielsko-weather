@@ -57,7 +57,7 @@ Wykorzystywane usługi:
 - `Data` ma format `YYYY-MM-DD HH:MM:SS` i jest czasem **lokalnym** `Europe/Warsaw`. Oficjalna strona bieżących danych opisuje najnowszą godzinę jako przedział, np. `19:00–20:00`; znacznik `20:00` jest końcem 60-minutowego okresu uśredniania.
 - Wartości stężeń są w `µg/m³`, również CO. Przykładowe CO to setki `µg/m³`, nie `mg/m³`.
 - Błędy mają envelope `error_code`, `error_reason`, `error_solution`, `error_help`, `error_result`. Manualny kanał PM10 zwraca HTTP 400 z `API-ERR-100003`; aplikacja klasyfikuje taki kanał jako trwale niedostępny i nie ponawia go w każdej pętli.
-- `totalPages` występuje w każdej odpowiedzi. Aplikacja pobiera maksymalnie 3 strony i odrzuca odpowiedź zapowiadającą więcej stron, zamiast po cichu ucinać historię.
+- `totalPages` występuje w każdej odpowiedzi. Aplikacja pobiera maksymalnie 3 strony i odrzuca odpowiedź zapowiadającą więcej stron, zamiast po cichu ucinać historię. Brak lub niepoprawny `totalPages` jest błędem kanału, a nie domniemaniem jednej strony; to świadoma preferencja uczciwej niedostępności nad cichym ucięciem historii.
 
 ### Stacje i mapowanie
 

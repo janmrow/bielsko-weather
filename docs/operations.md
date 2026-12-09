@@ -144,7 +144,8 @@ retencji. Aplikacja nie usuwa danych.
   istniejącego wpisu; `null` dla bieżącej godziny jest ignorowany.
 - Jeśli zapis unieważnienia się nie powiedzie, unieważnienie nadal obowiązuje w
   pamięci i w odpowiedziach historii do końca życia procesu. Jest ponawiane przy
-  kolejnym udanym cyklu pobrania GIOŚ.
+  kolejnym udanym cyklu pobrania GIOŚ. Zbiór oczekujących wpisów jest ograniczony
+  do okna około trzech dni, odpowiadającego serii GIOŚ; starsze wpisy są odrzucane.
 - Po restarcie procesu unieważnienie, którego nie udało się zapisać, nie jest
   trwałe. Stary wpis może wrócić z bazy do najbliższego udanego odświeżenia GIOŚ;
   jest to świadoma granica mechanizmu bez dziennika transakcji. Nie traktuj
