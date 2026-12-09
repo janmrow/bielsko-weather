@@ -54,6 +54,10 @@ fi
 
 if [[ -e $release_dir ]]; then
     [[ -d $release_dir && ! -L $release_dir ]] || die "release path is not a directory: $release_dir"
+    current_target=$(readlink -f -- "${CURRENT_LINK:-$APP_ROOT/current}" 2>/dev/null || true)
+    if [[ -n $current_target && $release_dir == "$current_target" ]]; then
+        die "release $sha is active but incomplete; refusing to remove the running release"
+    fi
     log "removing incomplete release $sha"
     rm -rf -- "$release_dir"
 fi
