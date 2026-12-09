@@ -396,8 +396,10 @@ musi mieć do nich bezpieczny dostęp.
 ## 12. Model zaufania i bezpieczeństwo
 
 - `bielsko-deploy` może przygotować kod z publicznego repozytorium dla
-  dowolnego dokładnego SHA i wywołać wąskie sudo do aktywacji. Nie może zmienić
-  root-owned skryptów, jednostek, sudoers, konfiguracji Nginx ani środowiska.
+  dowolnego dokładnego SHA i wywołać wąskie sudo do aktywacji. Po aktywacji
+  katalog wydania staje się root-owned i nie jest zapisywalny przez użytkownika
+  wdrożeniowego. Nie może on zmienić root-owned skryptów, jednostek, sudoers,
+  konfiguracji Nginx ani środowiska.
 - Skrypty aktywacji, rollbacku i restore są instalowane jako root-owned i
   przyjmują wyłącznie zwalidowany SHA lub plik backupu; nie przyjmują dowolnych
   ścieżek ani poleceń powłoki.

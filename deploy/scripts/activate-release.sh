@@ -122,6 +122,12 @@ fi
 require_free_mb "$APP_ROOT" "$MIN_FREE_MB"
 require_free_mb "$DATA_DIR" "$MIN_FREE_MB"
 
+if [[ ${BIELSKO_WEATHER_TESTING:-0} != 1 ]]; then
+    log "making release $target root-owned and non-writable by the deploy user"
+    chown -Rh root:root "$release_dir" || die "cannot protect release ownership"
+    chmod -R go-w "$release_dir" || die "cannot remove group/other write access"
+fi
+
 SWITCHED=0
 HANDLING=0
 TARGET_DIR=$release_dir
