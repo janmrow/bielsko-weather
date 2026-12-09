@@ -258,6 +258,9 @@ def test_document_has_no_inline_style_or_script(tmp_path: Path) -> None:
     assert "style=" not in page.lower()
     assert "javascript:" not in page.lower()
     assert 'src="http' not in page.lower()
+    assert 'href="http://' not in page.lower()
+    assert 'href="/static/styles.css"' in page
+    assert 'href="/static/favicon.svg"' in page
 
 
 def test_public_routes_are_read_only_and_hide_internal_errors(tmp_path: Path) -> None:
