@@ -221,6 +221,20 @@ def test_quarantine_moves_database_and_sidecars(tmp_path):
     assert (quarantine / "weather.sqlite3-wal").read_bytes() == b"wal"
 
 
+def test_verify_wal_mode_database_uses_an_isolated_copy(tmp_path):
+    source = tmp_path / "external.sqlite3"
+    writer = _create_database(source, rows=3)
+    try:
+        before = sorted(path.name for path in tmp_path.iterdir())
+        info = database.verify_database(source)
+        after = sorted(path.name for path in tmp_path.iterdir())
+        assert info["rows"] == {"air_quality_observations": 3, "observations": 3}
+        assert before == after
+        assert not any(name.startswith(".verify-") for name in after)
+    finally:
+        writer.close()
+
+
 def test_install_database_preserves_rows(tmp_path):
     backup = tmp_path / "backup.sqlite3"
     writer = _create_database(backup, rows=4)
