@@ -203,6 +203,23 @@ sudo tail -n 100 /var/log/nginx/bielsko-weather-error.log
   operatora. Zużycie sprawdzisz przez `journalctl --disk-usage` i `du -sh
   /var/log/journal` (jeśli istnieje).
 
+## GIOŚ: korekty i unieważnienia
+
+- Numeryczna poprawka z nowszym czasem pobrania zastępuje wartość i zdejmuje
+  unieważnienie. Starsze pobranie nie nadpisuje nowszego.
+- Jawny `null` dla godziny starszej niż dwie godziny oznacza unieważnienie
+  istniejącego wpisu; `null` dla bieżącej godziny jest ignorowany.
+- Błąd żądania nigdy nie usuwa historii. Jeśli zapis unieważnienia się nie
+  powiedzie, obowiązuje ono w pamięci do końca życia procesu i jest ponawiane
+  przy kolejnym udanym cyklu GIOŚ. Zbiór oczekujących wpisów jest ograniczony do
+  około trzech dni.
+- Po restarcie procesu unieważnienie, którego nie udało się zapisać, nie jest
+  trwałe; stary wpis może wrócić do najbliższego udanego odświeżenia. To
+  świadoma granica mechanizmu bez dziennika transakcji.
+- Historia filtruje unieważnienia oczekujące na zapis już w trakcie cyklu, więc
+  podczas awarii bazy nie pokazuje wartości, o których wiadomo, że są
+  nieaktualne.
+
 ## Backup
 
 Baza używa WAL. Nigdy nie kopiuj wyłącznie aktywnego pliku `.sqlite3` bez
