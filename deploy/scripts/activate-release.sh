@@ -86,9 +86,29 @@ previous=$(current_release_sha 2>/dev/null || true)
 old_previous=$(read_deploy_state PREVIOUS 2>/dev/null || true)
 [[ $old_previous == "$previous" ]] && old_previous=""
 
+smoke() {
+    "$PYTHON" "$SMOKE_SCRIPT" --base-url "$BASE_URL" --mode local
+}
+
+verify_process() {
+    local expected=$1
+    if [[ ${BIELSKO_WEATHER_TESTING:-0} == 1 && ${SKIP_IDENTITY_CHECK:-0} == 1 ]]; then
+        return 0
+    fi
+    verify_process_release "$expected"
+}
+
 if [[ $mode == deploy && -n $previous && $target == "$previous" ]]; then
-    log "release $target is already active"
-    exit 0
+    if READY_TIMEOUT_SECONDS=15 wait_ready \
+        && verify_process "$(release_dir_for "$target")" \
+        && smoke; then
+        log "release $target is already active and healthy"
+        write_deploy_state idle "$target" "$old_previous" "$target"
+        exit 0
+    fi
+    log "release $target is current but not healthy; re-activating it"
+    previous=$old_previous
+    old_previous=""
 fi
 if [[ $mode == rollback && -n $previous && $target == "$previous" ]]; then
     die "rollback target is already active"
@@ -135,18 +155,6 @@ HANDLING=0
 TARGET_DIR=$release_dir
 PREVIOUS_DIR=""
 [[ -n $previous ]] && PREVIOUS_DIR=$(release_dir_for "$previous")
-
-smoke() {
-    "$PYTHON" "$SMOKE_SCRIPT" --base-url "$BASE_URL" --mode local
-}
-
-verify_process() {
-    local expected=$1
-    if [[ ${BIELSKO_WEATHER_TESTING:-0} == 1 && ${SKIP_IDENTITY_CHECK:-0} == 1 ]]; then
-        return 0
-    fi
-    verify_process_release "$expected"
-}
 
 handle_failure() {
     local reason=$1 current
