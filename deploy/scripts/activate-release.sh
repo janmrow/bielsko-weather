@@ -99,6 +99,8 @@ run_as_service test -w "$DATA_DIR" || die "data directory is not writable by $SE
 if [[ -e $DB_PATH ]]; then
     [[ -f $DB_PATH && -s $DB_PATH ]] \
         || die "database exists but is not a non-empty regular file: $DB_PATH"
+    run_as_service test -w "$DB_PATH" \
+        || die "database is not writable by $SERVICE_USER: $DB_PATH"
 elif [[ -n $previous || -f $DB_MARKER ]]; then
     die "expected database is missing: $DB_PATH; refusing to initialize an empty database"
 else
