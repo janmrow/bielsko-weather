@@ -120,7 +120,9 @@ for directory in "$APP_ROOT" "$RELEASES_DIR" "$DATA_DIR" "$BACKUP_DIR" \
     [[ ! -L $directory ]] || die "managed directory must not be a symlink: $directory"
 done
 install -d -o root -g root -m 0755 "$APP_ROOT"
-install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$RELEASES_DIR"
+# Group write lets the deploy user create candidates; the sticky bit plus root
+# ownership prevents renaming or deleting root-owned activated releases.
+install -d -o root -g "$DEPLOY_GROUP" -m 1775 "$RELEASES_DIR"
 if [[ ! -d $APP_ROOT/python ]]; then
     install -d -o "$DEPLOY_USER" -g "$DEPLOY_GROUP" -m 0755 "$APP_ROOT/python"
 fi

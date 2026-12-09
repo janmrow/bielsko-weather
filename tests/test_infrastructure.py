@@ -124,6 +124,7 @@ def test_workflow_deploys_only_verified_main_to_protected_environment():
     bootstrap = read(SCRIPTS / "bootstrap.sh")
     assert 'chown -Rh root:root "$APP_ROOT/python"' in bootstrap
     assert 'chmod -R go-w "$APP_ROOT/python"' in bootstrap
+    assert 'install -d -o root -g "$DEPLOY_GROUP" -m 1775 "$RELEASES_DIR"' in bootstrap
 
     deploy_index = workflow.index("\n  deploy:\n")
     checks = workflow[:deploy_index]
