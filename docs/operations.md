@@ -283,8 +283,9 @@ Skrypt:
 1. weryfikuje backup i tabele,
 2. zakłada lock wdrożenia,
 3. zatrzymuje usługę,
-4. przenosi bieżącą bazę i `-wal`/`-shm` do
-   `/var/lib/bielsko-weather/recovery/<czas>-pre-restore/`,
+4. przenosi bieżącą bazę i `-wal`/`-shm` do katalogu `recovery/` obok
+   skonfigurowanej bazy (domyślnie
+   `/var/lib/bielsko-weather/recovery/<czas>-pre-restore/`),
 5. instaluje backup atomowo z właścicielem `bielsko-weather`,
 6. uruchamia usługę i czeka na `/healthz` oraz `/readyz` ze sprawnym storage,
 7. uruchamia lokalny smoke test.

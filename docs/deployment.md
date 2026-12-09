@@ -238,12 +238,18 @@ git fetch origin
 git rev-parse origin/main
 ```
 
-Na serwerze, jako `bielsko-deploy`:
+Klucz wdrożeniowy jest instalowany z opcją `restrict`, więc nie otwieraj
+interaktywnej powłoki. Użyj nieinteraktywnych poleceń SSH jako
+`bielsko-deploy`:
 
 ```bash
-ssh -p '<port>' bielsko-deploy@'<host>'
-/usr/local/bin/bielsko-weather-prepare '<40-znakowy-sha>'
-sudo -n /usr/local/sbin/bielsko-weather-activate '<40-znakowy-sha>'
+SHA='<40-znakowy-sha>'
+PORT='<port>'
+HOST='<host>'
+ssh -T -p "$PORT" "bielsko-deploy@$HOST" \
+  "/usr/local/bin/bielsko-weather-prepare '$SHA'"
+ssh -T -p "$PORT" "bielsko-deploy@$HOST" \
+  "sudo -n /usr/local/sbin/bielsko-weather-activate '$SHA'"
 ```
 
 `bielsko-weather-prepare` pobiera dokładny commit, weryfikuje SHA, instaluje
@@ -438,6 +444,7 @@ musi mieć do nich bezpieczny dostęp.
 7. Skonfiguruj GitHub Environment `production`, zmienne i sekrety; ustaw
    `DEPLOY_ENABLED=false`.
 8. Wdróż ręcznie dokładny SHA z merged `main`; sprawdź lokalny i publiczny smoke.
-9. Sprawdź codzienny backup i timer; opcjonalnie skonfiguruj Strych.
+9. Sprawdź codzienny backup i timer; skonfiguruj Strych lub inny
+   zweryfikowany off-site (jest wymagany dla pełnego Disaster Recovery).
 10. Ustaw `DEPLOY_ENABLED=true`, dodaj required reviewer i przejdź na delivery
     przez merge do `main`. Zachowaj instrukcje rollbacku i restore.
