@@ -192,16 +192,16 @@ Pomiar lokalny na deterministycznych danych demonstracyjnych (jeden proces,
 
 | Endpoint | p50 | p95 | Rozmiar odpowiedzi |
 | --- | ---: | ---: | ---: |
-| `/` | 80 ms | 89 ms | ok. 71 kB |
-| `/api/weather/current` | 11 ms | 12 ms | 648 B |
-| `/api/weather/history` | 29 ms | 33 ms | ok. 8,5 kB |
+| `/` | 76 ms | 86 ms | ok. 71 kB |
+| `/api/weather/current` | 11 ms | 13 ms | 648 B |
+| `/api/weather/history` | 29 ms | 34 ms | ok. 8,5 kB |
 | `/api/weather/forecast` | 12 ms | 13 ms | ok. 6,1 kB |
 | `/api/air-quality/current` | 12 ms | 13 ms | ok. 7,3 kB |
-| `/api/air-quality/history` | 47 ms | 52 ms | ok. 8,4 kB |
+| `/api/air-quality/history` | 49 ms | 55 ms | ok. 8,4 kB |
 
 - Pomiar obejmuje lokalny serwer HTTP, bez kompresji, HTTPS i zimnego startu.
 - Wartości to mediana trzech przebiegów. Baseline przed refaktoryzacją dał odpowiednio 78/11/30/12/12/50 ms i RSS około 69 MB; nie zaobserwowano istotnego regresu.
-- Środowisko: Linux, 4 vCPU, Python 3.12.14, Uvicorn. RSS procesu w tym wariancie: około 68 MB; wynik obejmuje interpreter, framework i klienta pomiarowego, więc nie jest bezpośrednio porównywalny z samym `ps` usługi produkcyjnej.
+- Środowisko: Linux, 4 vCPU, Python 3.12.14, Uvicorn. RSS procesu w tym wariancie: około 71 MB; wynik obejmuje interpreter, framework i klienta pomiarowego, więc nie jest bezpośrednio porównywalny z samym `ps` usługi produkcyjnej.
 - p50/p95 wahają się między przebiegami o około ±20%; traktuj tabelę jako porównanie baseline'u i finalnego stanu, nie jako SLA.
 - Baza demonstracyjna: 48 wierszy pogody i 576 wierszy jakości powietrza.
 - Celem jest porównanie baseline'u i finalnego stanu, nie deklaracja SLA.
