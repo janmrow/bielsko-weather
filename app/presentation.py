@@ -374,7 +374,6 @@ def build_forecast_view(snapshot: ForecastSnapshot, now: datetime) -> dict[str, 
             f"{coverage.expected_hourly_count} godzin i {coverage.observed_daily_count} z "
             f"{coverage.expected_daily_count} dni."
         )
-        detail = f"{detail} {coverage_label}".strip()
 
     return {
         "status": snapshot.status,

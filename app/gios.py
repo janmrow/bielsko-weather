@@ -1,3 +1,10 @@
+"""Pure GIOŚ provider layer: configuration, domain models, parsing and transport.
+
+The service lifecycle, mutable publication state and persistence coordination
+live in ``air_quality.py``. Keeping this module independent of storage avoids the
+old import cycle and makes provider parsing testable on its own.
+"""
+
 from __future__ import annotations
 
 import logging
@@ -482,7 +489,9 @@ async def fetch_sensor_series(
         if not isinstance(payload, dict):
             raise ValueError("Unexpected GIOŚ response shape")
         total_pages = payload.get("totalPages")
-        if page == 0 and isinstance(total_pages, int) and not isinstance(total_pages, bool):
+        if page == 0:
+            if not isinstance(total_pages, int) or isinstance(total_pages, bool):
+                raise ValueError("GIOŚ response is missing a valid page count")
             if total_pages > MAX_PAGES:
                 raise ValueError("GIOŚ pagination exceeds the safe request bound")
             pages = max(total_pages, 1)

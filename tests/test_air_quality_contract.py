@@ -325,6 +325,25 @@ def test_bounded_pagination_merges_pages(monkeypatch: pytest.MonkeyPatch) -> Non
     assert [reading.value for reading in result.readings] == [1.0, 2.0]
 
 
+def test_a_missing_page_count_is_rejected_instead_of_assuming_one_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_fetch(url: str, **kwargs: Any) -> Any:
+        return {
+            "Lista danych pomiarowych": [
+                {
+                    "Kod stanowiska": "SlBielKossak-PM10-1g",
+                    "Data": "2026-12-08 19:00:00",
+                    "Wartość": 5,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(gios, "fetch_json", fake_fetch)
+    with pytest.raises(ValueError, match="page count"):
+        asyncio_run(fetch_sensor_series(STATIONS[0], sensor(0, "pm10"), BASE_TIME))
+
+
 def test_pagination_above_the_safe_bound_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch(url: str, **kwargs: Any) -> Any:
         return {"Lista danych pomiarowych": [], "totalPages": MAX_PAGES + 1}

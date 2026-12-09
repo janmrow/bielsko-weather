@@ -78,8 +78,9 @@ starsze dane pozostają widoczne i oznaczone.
 Zalecane, lekkie sygnały:
 
 1. Liveness: `GET /healthz` co minutę.
-2. Readiness: `GET /readyz`; alarm na `503` lub `checks.collector != running`.
-   `degraded` traktuj jako ostrzeżenie, nie jako powód restartu.
+2. Readiness: `GET /readyz`; alarm na `503` lub dowolny wpis
+   `checks.collector[...] != running`. `degraded` traktuj jako ostrzeżenie, nie
+   jako powód restartu.
 3. Postęp i świeżość danych przez publiczne, lokalne API:
    - `GET /api/weather/current` — `observed_at`, `fetched_at`, `status`;
    - `GET /api/weather/forecast` — `retrieved_at`, `stale_after`, `status`,
@@ -148,8 +149,10 @@ retencji. Aplikacja nie usuwa danych.
   trwałe. Stary wpis może wrócić z bazy do najbliższego udanego odświeżenia GIOŚ;
   jest to świadoma granica mechanizmu bez dziennika transakcji. Nie traktuj
   pamięci procesu jako trwałego gwaranta unieważnień.
-- Historia filtruje unieważnienia oczekujące na zapis, więc w czasie awarii bazy
-  nie pokazuje wartości, o których wiadomo, że są nieaktualne.
+- Historia filtruje unieważnienia oczekujące na zapis już w trakcie cyklu, więc
+  w czasie awarii bazy nie pokazuje wartości, o których wiadomo, że są
+  nieaktualne. Publikacja pomiarów i indeksów pozostaje atomowa i czeka na
+  zakończenie cyklu.
 
 ### Backup
 

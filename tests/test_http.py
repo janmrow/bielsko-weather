@@ -138,6 +138,7 @@ def test_http_429_exposes_retry_after() -> None:
         ("3600", 3600.0),
         ("999999", MAX_RETRY_AFTER_SECONDS),
         ("9" * 100, MAX_RETRY_AFTER_SECONDS),
+        ("0" * 24 + "120", 120.0),
     ],
 )
 def test_retry_after_delay_seconds_is_bounded(header: str, expected: float) -> None:
