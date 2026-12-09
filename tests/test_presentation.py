@@ -118,6 +118,7 @@ def forecast_snapshot(
         daily=() if status == "unavailable" else daily,
         retrieved_at=END,
         stale_after=END + timedelta(hours=2),
+        captured_at=END,
     )
 
 
@@ -343,6 +344,7 @@ def test_sun_view_is_honest_when_unavailable() -> None:
             daily=(),
             retrieved_at=None,
             stale_after=None,
+            captured_at=END,
         ),
         END,
     )
@@ -417,6 +419,7 @@ def test_clear_sky_at_night_uses_a_neutral_night_icon() -> None:
         daily=daily,
         retrieved_at=END,
         stale_after=END + timedelta(hours=2),
+        captured_at=END,
     )
 
     view = build_forecast_view(snapshot, END)

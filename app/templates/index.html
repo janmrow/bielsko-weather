@@ -574,6 +574,9 @@
 
         {% if forecast.has_hourly %}
         <p class="forecast-detail">{{ forecast.detail }}</p>
+        {% if forecast.is_partial %}
+        <p class="coverage-note">{{ forecast.coverage_label }}</p>
+        {% endif %}
         <div class="hourly-scroll" tabindex="0" role="region" aria-label="Prognoza godzinowa, przewiń w poziomie">
           <ol class="hourly-strip">
             {% for hour in forecast.hourly %}
