@@ -149,6 +149,7 @@ else
     chown root:"$SERVICE_GROUP" "$ENV_FILE"
     chmod 0640 "$ENV_FILE"
     DB_PATH=$BIELSKO_WEATHER_DB_PATH
+    [[ $DB_PATH == /* ]] || die "BIELSKO_WEATHER_DB_PATH must be absolute"
     log "preserved existing $ENV_FILE"
 fi
 
@@ -235,8 +236,8 @@ else
         die "another reverse proxy is installed; use --skip-proxy and integrate it manually"
     else
         log "installing Nginx"
-        DEBIAN_FRONTEND=noninteractive apt-get update
-        DEBIAN_FRONTEND=noninteractive apt-get install -y nginx
+        timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get update
+        timeout 900 env DEBIAN_FRONTEND=noninteractive apt-get install -y nginx
         nginx_installed=1
     fi
 
