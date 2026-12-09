@@ -245,19 +245,22 @@ def static_forecast_snapshot(
     *,
     status: str = "fresh",
     with_data: bool = True,
+    hourly_count: int = 24,
+    daily_count: int = 5,
 ):
     from app.forecast import DailyForecast, ForecastSnapshot, HourlyForecast, condition_for
 
     hourly = (
         tuple(
             HourlyForecast(
-                valid_at=BASE_TIME + timedelta(hours=index + 1),
+                valid_at=BASE_TIME.replace(minute=0, second=0, microsecond=0)
+                + timedelta(hours=index + 1),
                 temperature_c=1.0 + index * 0.1,
                 precipitation_probability_pct=40.0,
                 weather_code=3,
                 condition=condition_for(3),
             )
-            for index in range(24)
+            for index in range(hourly_count)
         )
         if with_data
         else ()
@@ -275,7 +278,7 @@ def static_forecast_snapshot(
                 sunset=datetime(2026, 12, 8, 14, 45, tzinfo=UTC) + timedelta(days=index),
                 daylight_duration_minutes=495,
             )
-            for index in range(5)
+            for index in range(daily_count)
         )
         if with_data
         else ()
@@ -463,6 +466,22 @@ def test_both_providers_unavailable_does_not_claim_data_is_available(tmp_path) -
     assert "Brak danych" in page.text
     assert "Pomiary IMGW pozostają dostępne" not in page.text
     assert "Pozostałe sekcje pozostają dostępne" not in page.text
+
+
+def test_dashboard_renders_partial_forecast_coverage_in_polish(tmp_path) -> None:
+    clock = FrozenClock(BASE_TIME)
+    app = create_app(
+        WeatherService(fetch_json=FakeFetch(synop_payload()), clock=clock),
+        StaticForecastService(static_forecast_snapshot(hourly_count=20, daily_count=3)),
+    )
+
+    page = asyncio.run(request_many(app, "/"))[0]
+
+    assert page.status_code == 200
+    assert "Prognoza częściowa" in page.text
+    assert "20 z 24 godzin" in page.text
+    assert "3 z 5 dni" in page.text
+    assert "Pełne pokrycie 24 godzin i 5 dni." not in page.text
 
 
 def test_dashboard_renders_a_stale_forecast(tmp_path) -> None:
