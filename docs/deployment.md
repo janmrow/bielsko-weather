@@ -81,6 +81,9 @@ W panelu Mikrusa:
    `serwer-port.mikrus.cloud`.
 2. Przypisz ją do serwera i portu IPv6, na którym będzie nasłuchiwał Nginx.
 3. Włącz managed HTTPS. Nie dodawaj własnego certyfikatu.
+4. Jeśli panel pozwala wybrać protokół aplikacji, wybierz HTTP (plaintext):
+   Nginx nie ma lokalnego certyfikatu, a Mikrus terminuje TLS i tak zawsze
+   pokazuje użytkownikowi HTTPS.
 
 Wymagania i ograniczenia:
 
