@@ -1,4 +1,4 @@
-"""Focused coverage for milestone-2 behaviours that were not covered elsewhere.
+"""Cross-provider integration and dashboard edge cases.
 
 Every test uses an injected clock, a temporary database and fake HTTP payloads.
 No test performs a real network call, sleeps or depends on the current weather.
