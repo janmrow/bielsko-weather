@@ -549,7 +549,9 @@ def restore_database(
             log(f"quarantined current database at {quarantine} ({len(moved)} files)")
 
         install_database(backup, database, owner=owner, group=group)
-        log(f"installed {backup} at {database}")
+        _remove_database_sidecars(database)
+        verify_database(database, require_app_tables=True)
+        log(f"installed and verified {backup} at {database}")
 
         result = _run_systemctl(systemctl, "start", service)
         if result.returncode != 0:
