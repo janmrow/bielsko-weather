@@ -223,6 +223,7 @@ cleanup_releases() {
             continue
         fi
         [[ -d $RELEASES_DIR/$sha && ! -L $RELEASES_DIR/$sha ]] || continue
+        [[ -e $RELEASES_DIR/$sha/.preparing ]] && continue
         log "removing obsolete release $sha"
         rm -rf -- "${RELEASES_DIR:?}/$sha"
     done < <(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d \
