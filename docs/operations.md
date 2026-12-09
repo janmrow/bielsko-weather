@@ -65,7 +65,7 @@ podwoiłyby ruch do dostawców.
 | Czy pętle kolektora działają? | `/readyz`, `checks.collector` (`running`/`stopped`) |
 | Czy provider ostatnio odpowiedział? | `/readyz`, `checks.providers`; publiczne API, pola `last_attempt_at`/`last_success_at`/`retrieved_at`/`fetched_at` |
 | Czy dane są świeże? | publiczne API, `status` i wiek `observed_at`/`calculated_at`, nie sam `providers` |
-| Czy zapis/odczyt bazy działa? | `/readyz`, `checks.storage`; `storage.status` w API historii/current |
+| Czy zapis/odczyt bazy działa? | `/readyz`, `checks.storage`; `storage.status` w `/api/weather/history`, `/api/air-quality/history` i `/api/air-quality/current` |
 | Czy prognoza ma pełne pokrycie? | `/api/weather/forecast`, `coverage`; UI, etykieta pokrycia |
 
 `providers` w `/readyz` opisuje **ostatnią próbę i wynik pobrania**, a nie wiek
